@@ -263,6 +263,76 @@ def looks_like_category_listing_html(html: str) -> bool:
     return False
 
 
+def is_magento_products_html_url(url: str) -> bool:
+    """
+    Magento SEO path that may be a category OR a PDP:
+    contains /products/ and ends with .html.
+    """
+    path = (urlparse(url or "").path or "").lower()
+    return "/products/" in path and path.endswith(".html")
+
+
+def count_same_domain_html_product_links(html: str, base_url: str) -> int:
+    """
+    Count same-domain <a href> targets ending in .html (likely Magento PDPs).
+
+    Excludes the seed URL itself, category markers, and cart/account noise.
+    """
+    soup = BeautifulSoup(html or "", "lxml")
+    seed = canonicalize_product_url(base_url)
+    seen: set[str] = set()
+    for a in soup.select("a[href]"):
+        href = (a.get("href") or "").strip()
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        full = canonicalize_product_url(urljoin(base_url, href))
+        if not full or not _same_site_host(full, base_url):
+            continue
+        path = (urlparse(full).path or "").lower()
+        if not path.endswith(".html"):
+            continue
+        if is_category_listing_url(full):
+            continue
+        if any(s in path for s in SKIP_PATH_FRAGMENTS):
+            continue
+        if seed and full == seed:
+            continue
+        seen.add(full)
+    return len(seen)
+
+
+def looks_like_magento_products_category_page(html: str, url: str) -> bool:
+    """
+    Magento /products/*.html listing: same-domain .html product links > 5.
+    """
+    if not is_magento_products_html_url(url):
+        return False
+    return count_same_domain_html_product_links(html, url) > 5
+
+
+def fetch_html_for_category_detect(
+    url: str,
+    get_text: GetTextFn,
+    *,
+    logger: logging.Logger | None = None,
+) -> str:
+    """Prefer Playwright (existing session path) then fall back to get_text."""
+    log = logger or logging.getLogger("sentivo_extractor.product_discovery")
+    try:
+        from sentivo_extractor.core.http_client import fetch_with_playwright
+
+        html = fetch_with_playwright(url, logger_=log, headless=True) or ""
+        if (html or "").strip():
+            return html
+    except Exception as exc:  # noqa: BLE001
+        log.warning(
+            "Category-detect Playwright failed for %s: %s — using get_text",
+            url,
+            exc,
+        )
+    return get_text(url)
+
+
 def is_direct_product_page_url(url: str) -> bool:
     """
     Magento SEO PDP heuristic (sheetplastics-style storefronts).
@@ -276,6 +346,10 @@ def is_direct_product_page_url(url: str) -> bool:
 
     Category/home (crawl): short single slug like /clear-acrylic with no
     product keywords; explicit /product-category/ paths are never PDPs.
+
+    Note: Magento /products/*.html may still be a category listing — callers
+    should verify via looks_like_magento_products_category_page() before
+    skipping crawl.
     """
     if is_category_listing_url(url):
         return False

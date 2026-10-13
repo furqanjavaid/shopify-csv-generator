@@ -59,12 +59,16 @@ from sentivo_extractor.core.platform_fingerprint import (
 from sentivo_extractor.core.product_discovery import (
     canonicalize_product_url,
     clear_sitemap_failure_cache,
+    count_same_domain_html_product_links,
     discover_category_seed_products,
     discover_domain_products,
+    fetch_html_for_category_detect,
     is_category_listing_url,
     is_direct_product_page_url,
     is_homepage_url,
+    is_magento_products_html_url,
     looks_like_category_listing_html,
+    looks_like_magento_products_category_page,
     unique_preserve,
 )
 from sentivo_extractor.core.production_validation import (
@@ -1387,6 +1391,35 @@ class UniversalCrawler:
                 except Exception as exc:  # noqa: BLE001
                     self.logger.warning(
                         "Category peek failed for %s: %s — treating as product",
+                        url,
+                        exc,
+                    )
+
+            # Magento /products/*.html seeds are often category listings, not PDPs.
+            # Confirm via Playwright HTML: >5 same-domain .html product links → crawl.
+            if (
+                not force_product
+                and not treat_as_category
+                and not is_home
+                and is_magento_products_html_url(url)
+            ):
+                try:
+                    peek = fetch_html_for_category_detect(
+                        url, self.http.get_text, logger=self.logger
+                    )
+                    link_count = count_same_domain_html_product_links(peek, url)
+                    if looks_like_magento_products_category_page(peek, url):
+                        treat_as_category = True
+                        self.logger.info(
+                            "Magento category page detected "
+                            "(%s product .html links) — will crawl: %s",
+                            link_count,
+                            url,
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    self.logger.warning(
+                        "Magento category detect failed for %s: %s — "
+                        "treating as product",
                         url,
                         exc,
                     )

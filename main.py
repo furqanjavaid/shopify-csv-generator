@@ -152,9 +152,16 @@ if __name__ == "__main__" and _wants_extractor_cli(sys.argv):
         a == "--url" or a.startswith("--url=") for a in rest
     ):
         raise SystemExit(_run_store_audit_url_cli(rest))
-    from sentivo_extractor.cli import run_cli
+    # sentivo_extractor/cli/ package shadows cli.py; load the module file directly.
+    import importlib.util
+    from pathlib import Path as _Path
 
-    raise SystemExit(run_cli(sys.argv[1:]))
+    _cli_py = _Path(__file__).resolve().parent / "sentivo_extractor" / "cli.py"
+    _spec = importlib.util.spec_from_file_location("sentivo_extractor_cli_mod", _cli_py)
+    _cli_mod = importlib.util.module_from_spec(_spec)
+    assert _spec.loader is not None
+    _spec.loader.exec_module(_cli_mod)
+    raise SystemExit(_cli_mod.run_cli(sys.argv[1:]))
 
 import customtkinter as ctk
 
