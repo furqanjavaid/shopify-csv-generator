@@ -4,20 +4,69 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build": "cd .. && installer\\build_installer.bat"
+    "build": "electron-builder --win",
+    "dist": "electron-builder --win --publish always"
   },
   "dependencies": {
-    "electron-builder": "^25.1.8",
     "electron-updater": "^6.8.9"
   },
   "devDependencies": {
-    "electron": "^44.7.0"
+    "electron": "^44.7.0",
+    "electron-builder": "^25.1.8"
   },
   "build": {
+    "appId": "com.sentivo.tools",
+    "productName": "Sentivo Tools",
+    "copyright": "Copyright 2026 Sentivo Limited",
     "publish": {
       "provider": "github",
       "owner": "furqanjavaid",
-      "repo": "shopify-csv-generator"
-    }
+      "repo": "shopify-csv-generator",
+      "releaseType": "release"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Sentivo Tools"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico"
+    },
+    "files": [
+      "renderer/**/*",
+      "main.js",
+      "preload.js",
+      "assets/**/*",
+      "node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../sentivo_extractor",
+        "to": "sentivo_extractor",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../assets",
+        "to": "assets",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../data",
+        "to": "data",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ]
   }
 }
