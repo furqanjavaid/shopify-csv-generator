@@ -7,9 +7,17 @@
     "build": "cd .. && installer\\build_installer.bat"
   },
   "dependencies": {
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "electron-updater": "^6.8.9"
   },
   "devDependencies": {
     "electron": "^44.7.0"
+  },
+  "build": {
+    "publish": {
+      "provider": "github",
+      "owner": "furqanjavaid",
+      "repo": "shopify-csv-generator"
+    }
   }
 }
