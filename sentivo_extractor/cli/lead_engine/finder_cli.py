@@ -43,6 +43,34 @@ def is_shopify(html_text):
 
 
 # ─── Email Extraction ────────────────────────────────────────────
+EMAIL_REGEX = re.compile(
+    r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"
+)
+
+# Contact / about paths tried in order (at least 5 before giving up)
+CONTACT_PAGE_PATHS = [
+    "/pages/contact-us",
+    "/pages/contact",
+    "/contact",
+    "/contact-us",
+    "/pages/about-us",
+    "/about",
+    "/about-us",
+    "/pages/about",
+    "/pages/team",
+    "/pages/faq",
+    "/pages/help",
+    "/pages/support",
+    "/pages/reach-us",
+    "/pages/get-in-touch",
+    # Shopify policy pages often hold the merchant email
+    "/policies/contact-information",
+    "/policies/privacy-policy",
+]
+
+PAGE_FETCH_TIMEOUT = 8  # seconds
+MIN_CONTACT_PATHS = 5
+
 SKIP_DOMAINS = {
     "mpthemes.net",
     "shopify.com",
@@ -204,25 +232,27 @@ def pick_best_email(candidates, store_url: str = "") -> str:
     return ""
 
 
-def extract_email(html_text, store_url: str = ""):
-    """Extract best email from HTML — own-domain first, skip third-party tools."""
+def collect_emails_from_html(html_text) -> list:
+    """
+    Collect ALL candidate emails from HTML:
+    mailto: links, JSON-LD, visible text, and raw HTML regex.
+    """
     import json as _json
 
-    email_pattern = re.compile(
-        r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}"
-    )
     found = []
 
     def _add(e):
         if e:
             found.append(str(e).strip())
 
+    html_text = html_text or ""
+
     # Method 1: mailto: href links
     try:
         soup = BeautifulSoup(html_text, "html.parser")
         for a in soup.find_all("a", href=True):
-            href = a["href"]
-            if href.startswith("mailto:"):
+            href = (a.get("href") or "").strip()
+            if href.lower().startswith("mailto:"):
                 _add(href[7:].split("?")[0].strip())
     except Exception:
         pass
@@ -249,34 +279,107 @@ def extract_email(html_text, store_url: str = ""):
     except Exception:
         pass
 
-    # Method 3: Plain text
+    # Method 3: All visible text content
     try:
         soup = BeautifulSoup(html_text, "html.parser")
+        for tag in soup(["script", "style", "noscript"]):
+            tag.decompose()
         plain_text = soup.get_text(separator=" ")
-        found.extend(email_pattern.findall(plain_text))
+        found.extend(EMAIL_REGEX.findall(plain_text))
     except Exception:
         pass
 
     # Method 4: Raw HTML regex
-    found.extend(email_pattern.findall(html_text or ""))
+    found.extend(EMAIL_REGEX.findall(html_text))
+
+    return found
+
+
+def extract_email(html_text, store_url: str = ""):
+    """Extract best email from HTML — own-domain first, skip third-party tools."""
+    return pick_best_email(collect_emails_from_html(html_text), store_url=store_url)
+
+
+def extract_footer_emails(html_text, store_url: str = "") -> str:
+    """
+    Scrape homepage footer for mailto: links and email-pattern text.
+    (Equivalent to scrolling to the bottom — footer markup in HTML.)
+    """
+    if not html_text:
+        return ""
+    try:
+        soup = BeautifulSoup(html_text, "html.parser")
+    except Exception:
+        return ""
+
+    footer_chunks = []
+    for footer in soup.find_all("footer"):
+        footer_chunks.append(str(footer))
+    for el in soup.find_all(True, id=re.compile(r"footer", re.I)):
+        footer_chunks.append(str(el))
+    for el in soup.find_all(True, class_=re.compile(r"footer", re.I)):
+        footer_chunks.append(str(el))
+
+    # Fallback: last ~20% of the document (bottom of page)
+    if not footer_chunks:
+        cut = max(0, int(len(html_text) * 0.8))
+        footer_chunks.append(html_text[cut:])
+
+    found = []
+    for chunk in footer_chunks:
+        found.extend(collect_emails_from_html(chunk))
 
     return pick_best_email(found, store_url=store_url)
 
 
-def get_contact_email(base_url, session):
-    for path in ["/contact", "/contact-us", "/pages/contact"]:
+def scrape_contact_pages_for_email(base_url, session, homepage_html: str = "") -> str:
+    """
+    Try contact/about/team/policy paths in order (8s timeout each).
+    Tries at least MIN_CONTACT_PATHS paths before giving up.
+    Also checks homepage footer.
+    """
+    base = (base_url or "").rstrip("/")
+    candidates = []
+
+    # Homepage footer first (cheap — already have HTML often)
+    if homepage_html:
+        footer_email = extract_footer_emails(homepage_html, store_url=base_url)
+        if footer_email:
+            candidates.append(footer_email)
+
+    tried = 0
+    best = ""
+    for path in CONTACT_PAGE_PATHS:
+        tried += 1
         try:
-            r = session.get(
-                base_url.rstrip("/") + path,
-                timeout=8
-            )
-            if r.status_code == 200:
-                email = extract_email(r.text, store_url=base_url)
-                if email:
-                    return email
+            r = session.get(base + path, timeout=PAGE_FETCH_TIMEOUT, allow_redirects=True)
+            if r.status_code != 200:
+                # Keep going until we've attempted enough paths
+                if tried >= MIN_CONTACT_PATHS and best:
+                    break
+                continue
+            email = extract_email(r.text, store_url=base_url)
+            if email:
+                candidates.append(email)
+                best = pick_best_email(candidates, store_url=base_url)
+                # Own-domain hit — still honour "try at least 5 paths" for better B2B local-part
+                store_dom = store_base_domain(base_url)
+                if (
+                    tried >= MIN_CONTACT_PATHS
+                    and best
+                    and _matches_store_domain(email_domain(best), store_dom)
+                ):
+                    break
         except Exception:
-            pass
-    return ""
+            if tried >= MIN_CONTACT_PATHS and best:
+                break
+            continue
+
+    return pick_best_email(candidates, store_url=base_url)
+
+
+def get_contact_email(base_url, session, homepage_html: str = ""):
+    return scrape_contact_pages_for_email(base_url, session, homepage_html=homepage_html)
 
 
 def extract_phone_from_html(html_text):
@@ -326,42 +429,51 @@ def extract_socials_from_html(html_text):
     return socials
 
 
-def deep_scrape_contact(base_url, session):
+def deep_scrape_contact(base_url, session, homepage_html: str = ""):
     """
-    Pass 3 — scrape contact/about pages for missing data.
+    Pass 3 — scrape contact/about/team/policy pages for missing data.
     Returns dict with email, phone, whatsapp, socials.
     """
     result = {"email": "", "phone": "", "whatsapp": "", "socials": {}}
+    base = (base_url or "").rstrip("/")
 
-    pages_to_try = [
-        "/contact", "/contact-us", "/pages/contact",
-        "/about", "/about-us", "/pages/about",
-        "/pages/contact-us", "/get-in-touch"
-    ]
+    # Email via shared discovery (footer + full path list, ≥5 tries, 8s timeout)
+    result["email"] = scrape_contact_pages_for_email(
+        base_url, session, homepage_html=homepage_html
+    )
 
-    for path in pages_to_try:
+    if homepage_html:
+        if not result["phone"]:
+            result["phone"] = extract_phone_from_html(homepage_html)
+        if not result["socials"]:
+            result["socials"] = extract_socials_from_html(homepage_html)
+
+    tried = 0
+    for path in CONTACT_PAGE_PATHS:
+        # Email already handled; keep scanning for phone / socials / whatsapp
+        if result["email"] and result["phone"] and result["socials"] and result["whatsapp"]:
+            break
+        tried += 1
         try:
             r = session.get(
-                base_url.rstrip("/") + path,
-                timeout=8
+                base + path,
+                timeout=PAGE_FETCH_TIMEOUT,
+                allow_redirects=True,
             )
             if r.status_code != 200:
                 continue
 
             html = r.text
 
-            if not result["email"]:
-                result["email"] = extract_email(html, store_url=base_url)
-
             if not result["phone"]:
                 result["phone"] = extract_phone_from_html(html)
 
-            # WhatsApp detection
             if not result["whatsapp"]:
                 wa_matches = re.findall(
-                    r'wa\.me/(\d{7,15})|'
-                    r'whatsapp.*?(\+?[\d\s\-]{7,15})',
-                    html, re.IGNORECASE
+                    r"wa\.me/(\d{7,15})|"
+                    r"whatsapp.*?(\+?[\d\s\-]{7,15})",
+                    html,
+                    re.IGNORECASE,
                 )
                 for match in wa_matches:
                     wa_num = match[0] or match[1]
@@ -369,12 +481,10 @@ def deep_scrape_contact(base_url, session):
                         result["whatsapp"] = wa_num.strip()
                         break
 
-            # Socials
             if not result["socials"]:
                 result["socials"] = extract_socials_from_html(html)
 
-            # Stop early if we have everything
-            if result["email"] and result["phone"]:
+            if result["email"] and result["phone"] and tried >= MIN_CONTACT_PATHS:
                 break
 
         except Exception:
@@ -727,11 +837,13 @@ def main():
                 if r.status_code == 200:
                     has_site = True
                     shopify  = is_shopify(r.text)
-                    # Collect homepage + contact emails, then pick best by domain priority
+                    homepage_html = r.text
+                    # Homepage + footer + contact/about/team/policy pages
                     email = pick_best_email(
                         [
-                            extract_email(r.text, store_url=website),
-                            get_contact_email(website, session),
+                            extract_email(homepage_html, store_url=website),
+                            extract_footer_emails(homepage_html, store_url=website),
+                            get_contact_email(website, session, homepage_html=homepage_html),
                         ],
                         store_url=website,
                     )
@@ -745,7 +857,7 @@ def main():
                         # Pass 2 — extract phone from homepage if missing
                         if not phone and has_site:
                             try:
-                                phone_from_site = extract_phone_from_html(r.text)
+                                phone_from_site = extract_phone_from_html(homepage_html)
                                 if phone_from_site:
                                     phone = phone_from_site
                                     log(f"[INFO]   → Phone from site: {phone}")
@@ -755,16 +867,18 @@ def main():
                         # Extract socials from homepage
                         if has_site:
                             try:
-                                socials = extract_socials_from_html(r.text)
+                                socials = extract_socials_from_html(homepage_html)
                                 if socials:
                                     log(f"[INFO]   → Socials: {list(socials.keys())}")
                             except Exception:
                                 pass
 
-                        # Pass 3 — deep contact scrape if phone missing, or to upgrade email
+                        # Pass 3 — deep contact scrape if phone/email still missing
                         if not email or not phone:
                             log(f"[INFO]   → Running deep contact scrape...")
-                            deep = deep_scrape_contact(website, session)
+                            deep = deep_scrape_contact(
+                                website, session, homepage_html=homepage_html
+                            )
                             upgraded = pick_best_email(
                                 [email, deep.get("email", "")],
                                 store_url=website,
