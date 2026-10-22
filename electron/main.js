@@ -65,12 +65,19 @@ function readAppConfig() {
 }
 
 function writeAppConfig(cfg) {
+  const prev = readAppConfig();
+  const merged = { ...prev, ...(cfg && typeof cfg === "object" ? cfg : {}) };
   const next = {
+    ...merged,
     master_folder: String(
-      (cfg && cfg.master_folder) || DEFAULT_MASTER_FOLDER
+      merged.master_folder || DEFAULT_MASTER_FOLDER
     ).trim() || DEFAULT_MASTER_FOLDER,
-    version: String((cfg && cfg.version) || "1.4.0"),
+    version: String(merged.version || "1.4.0"),
   };
+  // Keep optional zoho_app_password if present
+  if (merged.zoho_app_password != null) {
+    next.zoho_app_password = String(merged.zoho_app_password || "");
+  }
   fs.mkdirSync(path.dirname(APP_CONFIG_PATH), { recursive: true });
   fs.writeFileSync(APP_CONFIG_PATH, JSON.stringify(next, null, 2), "utf8");
   try {
@@ -82,6 +89,13 @@ function writeAppConfig(cfg) {
     );
   } catch (_err) {}
   return next;
+}
+
+function maskZohoPassword(pw) {
+  const s = String(pw || "");
+  if (!s) return "";
+  if (s.length <= 4) return "****";
+  return "*".repeat(Math.max(4, s.length - 4)) + s.slice(-4);
 }
 
 function getMasterFolder() {
@@ -2143,6 +2157,37 @@ conn.close()
 
   ipcMain.handle("config:bootstrap", async () => {
     return { ok: true, ...bootstrapMasterDataFolder() };
+  });
+
+  ipcMain.handle("settings:setZohoPassword", async (_event, payload = {}) => {
+    const password = String(
+      (payload && (payload.password || payload.zoho_app_password)) ||
+        (typeof payload === "string" ? payload : "") ||
+        ""
+    ).trim();
+    if (!password) {
+      throw new Error("Zoho app password cannot be empty.");
+    }
+    writeAppConfig({
+      ...readAppConfig(),
+      zoho_app_password: password,
+    });
+    return {
+      ok: true,
+      saved: true,
+      masked: maskZohoPassword(password),
+    };
+  });
+
+  ipcMain.handle("settings:getZohoPassword", async () => {
+    const cfg = readAppConfig();
+    const pw = String(cfg.zoho_app_password || "");
+    return {
+      ok: true,
+      set: Boolean(pw),
+      masked: maskZohoPassword(pw),
+      // Never return the raw password to the renderer
+    };
   });
 
   ipcMain.handle("outreach:pause", async (_event, payload = {}) => {

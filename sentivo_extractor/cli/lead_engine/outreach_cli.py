@@ -25,13 +25,48 @@ from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-# ── SMTP / Zoho config (update credentials here) ─────────────────
+# Paths / config from master data folder
+try:
+    from sentivo_extractor.config import (
+        db_path as _cfg_db,
+        log_path as _cfg_log,
+        ensure_master_structure,
+        get_zoho_password as _get_zoho_password,
+        get_config_path as _get_config_path,
+    )
+except Exception:
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from sentivo_extractor.config import (
+        db_path as _cfg_db,
+        log_path as _cfg_log,
+        ensure_master_structure,
+        get_zoho_password as _get_zoho_password,
+        get_config_path as _get_config_path,
+    )
+
+ensure_master_structure()
+
+# ── SMTP / Zoho config ───────────────────────────────────────────
 SMTP_HOST = "smtp.zoho.eu"
 SMTP_PORT = 465
 SMTP_SECURITY = "SSL"
 FROM_EMAIL = "hello@sentivo.co.uk"
 FROM_NAME = "Sentivo Limited"
-ZOHO_APP_PASSWORD = os.environ.get("ZOHO_APP_PASSWORD", "YOUR_APP_PASSWORD_HERE")
+
+# Try environment variable first, then config.json (Settings UI)
+ZOHO_APP_PASSWORD = os.environ.get("ZOHO_APP_PASSWORD", "")
+if not ZOHO_APP_PASSWORD:
+    try:
+        with open(_get_config_path(), encoding="utf-8") as f:
+            ZOHO_APP_PASSWORD = json.load(f).get("zoho_app_password", "") or ""
+    except Exception:
+        ZOHO_APP_PASSWORD = ""
+if not ZOHO_APP_PASSWORD:
+    try:
+        ZOHO_APP_PASSWORD = _get_zoho_password() or ""
+    except Exception:
+        ZOHO_APP_PASSWORD = ""
 
 # Sequence offsets (days from enqueue date)
 SEQUENCE_DAYS = {
@@ -44,18 +79,20 @@ SEQUENCE_DAYS = {
 
 MAX_RETRIES = 3
 
-# Paths resolved from master data folder (D:\Sentivo Data)
-try:
-    from sentivo_extractor.config import db_path as _cfg_db, log_path as _cfg_log, ensure_master_structure
-except Exception:
-    import sys as _sys
-    _sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from sentivo_extractor.config import db_path as _cfg_db, log_path as _cfg_log, ensure_master_structure
-
-ensure_master_structure()
 DB_PATH = Path(_cfg_db("outreach_queue.db"))
 LOG_PATH = Path(_cfg_log("outreach_log.txt"))
 DATA_DIR = DB_PATH.parent
+
+
+def _resolve_zoho_password() -> str:
+    """Fresh lookup each send — picks up Settings saves without restart."""
+    try:
+        pw = _get_zoho_password()
+        if pw:
+            return pw
+    except Exception:
+        pass
+    return str(ZOHO_APP_PASSWORD or "").strip()
 
 
 def log(msg: str) -> None:
@@ -115,7 +152,7 @@ def build_email_content(email_number, brand_name, audit_issues, region):
     brand = (brand_name or "there").strip() or "there"
     region = (region or "").strip() or "your market"
     issues = [str(i).strip() for i in (audit_issues or []) if str(i).strip()][:3]
-    sign = "Best regards,\nAbdullah | Sentivo Limited"
+    sign = "Best regards,\nSentivo Limited"
 
     if email_number == 1:
         subject = f"{brand} — quick note from Sentivo"
@@ -185,10 +222,14 @@ def build_email_content(email_number, brand_name, audit_issues, region):
 
 def send_email(to_email, subject, body, attachment_path=None):
     """Send via Zoho SMTP (SSL 465). Returns True on success."""
-    if not ZOHO_APP_PASSWORD or ZOHO_APP_PASSWORD == "YOUR_APP_PASSWORD_HERE":
+    password = _resolve_zoho_password()
+    if not password or password in (
+        "YOUR_APP_PASSWORD_HERE",
+        "changeme",
+    ):
         raise RuntimeError(
-            "ZOHO_APP_PASSWORD is not set. Set the ZOHO_APP_PASSWORD env var "
-            "or update the config at the top of outreach_cli.py."
+            "Zoho app password is not set. Add it in Settings → Zoho App Password, "
+            "or set ZOHO_APP_PASSWORD / config.json zoho_app_password."
         )
     if not to_email or "@" not in to_email:
         raise ValueError(f"Invalid recipient email: {to_email}")
@@ -208,7 +249,7 @@ def send_email(to_email, subject, body, attachment_path=None):
         msg.attach(part)
 
     with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=45) as server:
-        server.login(FROM_EMAIL, ZOHO_APP_PASSWORD)
+        server.login(FROM_EMAIL, password)
         server.sendmail(FROM_EMAIL, [to_email], msg.as_string())
     return True
 
@@ -440,12 +481,16 @@ def resume_lead(lead_id: int) -> bool:
 
 def test_smtp():
     """Verify SMTP login (no send unless TEST_TO is set)."""
-    if not ZOHO_APP_PASSWORD or ZOHO_APP_PASSWORD == "YOUR_APP_PASSWORD_HERE":
-        log("[ERROR] Set ZOHO_APP_PASSWORD before testing SMTP.")
+    password = _resolve_zoho_password()
+    if not password or password in ("YOUR_APP_PASSWORD_HERE", "changeme"):
+        log(
+            "[ERROR] Zoho app password not set. "
+            "Add it in Settings → Zoho App Password (or config.json)."
+        )
         return False
     try:
         with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30) as server:
-            server.login(FROM_EMAIL, ZOHO_APP_PASSWORD)
+            server.login(FROM_EMAIL, password)
         log(f"[INFO] SMTP login OK — {SMTP_HOST}:{SMTP_PORT} as {FROM_EMAIL}")
         return True
     except Exception as e:

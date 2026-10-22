@@ -153,6 +153,9 @@ contextBridge.exposeInMainWorld("sentivo", {
     ),
   bootstrapMasterFolder: () => ipcRenderer.invoke("config:bootstrap"),
   onMasterFolderNotice: (cb) => subscribe("master-folder-notice", cb),
+  setZohoPassword: (password) =>
+    ipcRenderer.invoke("settings:setZohoPassword", { password }),
+  getZohoPassword: () => ipcRenderer.invoke("settings:getZohoPassword"),
   outreachProcess: () => ipcRenderer.invoke("outreach:process"),
   outreachPause: (id) => ipcRenderer.invoke("outreach:pause", { id }),
   outreachResume: (id) => ipcRenderer.invoke("outreach:resume", { id }),

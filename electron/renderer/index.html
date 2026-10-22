@@ -1295,6 +1295,17 @@
         </section>
 
         <section class="card">
+          <h2 class="card-title">Outreach / Zoho</h2>
+          <p class="card-caption">App password for hello@sentivo.co.uk (Zoho Mail). Stored in config.json — no env var required.</p>
+          <label class="field-label" for="settings-zoho-password">Zoho App Password</label>
+          <div class="row">
+            <input class="input" id="settings-zoho-password" type="password" placeholder="Paste Zoho app password…" autocomplete="off" />
+            <button class="btn-primary fixed" type="button" id="settings-zoho-save">Save</button>
+          </div>
+          <p class="card-caption" id="settings-zoho-status" style="margin-top:8px;"></p>
+        </section>
+
+        <section class="card">
           <h2 class="card-title">Scraper</h2>
           <label class="field-label" for="settings-mode">Default mode</label>
           <select class="select" id="settings-mode">
@@ -6718,7 +6729,7 @@
         }
       });
 
-    // Settings — master data folder
+    // Settings — master data folder + Zoho password
     async function refreshSettingsDataFolder() {
       const bridge = api();
       const input = document.getElementById("settings-data-folder");
@@ -6732,7 +6743,27 @@
         }
       } catch (_err) {}
     }
+
+    async function refreshZohoPasswordStatus() {
+      const bridge = api();
+      const status = document.getElementById("settings-zoho-status");
+      const input = document.getElementById("settings-zoho-password");
+      if (!bridge || !status) return;
+      try {
+        if (bridge.getZohoPassword) {
+          const res = await bridge.getZohoPassword();
+          if (res && res.set) {
+            status.textContent = "Saved (" + (res.masked || "****") + ")";
+            if (input) input.placeholder = "Password saved — enter new to replace";
+          } else {
+            status.textContent = "Not set — outreach email will fail until saved.";
+          }
+        }
+      } catch (_err) {}
+    }
+
     refreshSettingsDataFolder();
+    refreshZohoPasswordStatus();
 
     document
       .getElementById("settings-browse-data-folder")
@@ -6759,6 +6790,35 @@
           alert(err && err.message ? err.message : String(err));
         }
       });
+
+    document
+      .getElementById("settings-zoho-save")
+      .addEventListener("click", async () => {
+        const bridge = api();
+        const input = document.getElementById("settings-zoho-password");
+        const status = document.getElementById("settings-zoho-status");
+        const password = (input && input.value ? input.value : "").trim();
+        if (!password) {
+          alert("Enter a Zoho app password first.");
+          return;
+        }
+        if (!bridge || !bridge.setZohoPassword) {
+          alert("Electron bridge unavailable. Restart the app.");
+          return;
+        }
+        try {
+          const res = await bridge.setZohoPassword(password);
+          if (input) input.value = "";
+          if (status) {
+            status.textContent =
+              "Saved" + (res && res.masked ? " (" + res.masked + ")" : "");
+          }
+          alert("Saved");
+        } catch (err) {
+          alert(err && err.message ? err.message : String(err));
+        }
+      });
+
     document.getElementById("settings-save").addEventListener("click", async () => {
       const bridge = api();
       const folder = document.getElementById("settings-data-folder").value.trim();
@@ -6768,6 +6828,13 @@
       }
       try {
         await bridge.setMasterFolder(folder);
+        const zohoInput = document.getElementById("settings-zoho-password");
+        const zohoPw = (zohoInput && zohoInput.value ? zohoInput.value : "").trim();
+        if (zohoPw && bridge.setZohoPassword) {
+          await bridge.setZohoPassword(zohoPw);
+          zohoInput.value = "";
+          await refreshZohoPasswordStatus();
+        }
         alert("Settings saved.\nData folder: " + folder);
       } catch (err) {
         alert(err && err.message ? err.message : String(err));

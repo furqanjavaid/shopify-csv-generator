@@ -61,8 +61,35 @@ def save_config(cfg: dict) -> None:
         pass
 
 
+def get_config_path() -> str:
+    """Absolute path to project-root config.json."""
+    return CONFIG_PATH
+
+
 def get_master_folder() -> str:
     return str(load_config().get("master_folder") or DEFAULT_MASTER)
+
+
+def get_zoho_password() -> str:
+    """
+    Zoho SMTP app password — env ZOHO_APP_PASSWORD first, then config.json.
+    """
+    pw = str(os.environ.get("ZOHO_APP_PASSWORD") or "").strip()
+    if pw:
+        return pw
+    try:
+        with open(get_config_path(), "r", encoding="utf-8") as f:
+            data = json.load(f) or {}
+        return str(data.get("zoho_app_password") or "").strip()
+    except Exception:
+        return ""
+
+
+def set_zoho_password(password: str) -> str:
+    cfg = load_config()
+    cfg["zoho_app_password"] = str(password or "").strip()
+    save_config(cfg)
+    return cfg["zoho_app_password"]
 
 
 def set_master_folder(path: str) -> str:
