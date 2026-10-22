@@ -121,12 +121,14 @@ def ensure_schema() -> None:
                 proposal_pdf_path TEXT,
                 outreach_queue_id INTEGER,
                 campaign_id INTEGER,
+                platform TEXT,
                 created_at TEXT,
                 last_activity_at TEXT
             )
             """
         )
         _ensure_column(conn, "leads", "campaign_id", "campaign_id INTEGER")
+        _ensure_column(conn, "leads", "platform", "platform TEXT")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_leads_campaign ON leads(campaign_id)"
         )

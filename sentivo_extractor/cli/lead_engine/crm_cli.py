@@ -106,6 +106,7 @@ def init_db() -> None:
                 proposal_pdf_path TEXT,
                 outreach_queue_id INTEGER,
                 campaign_id INTEGER,
+                platform TEXT,
                 created_at TEXT,
                 last_activity_at TEXT
             );
@@ -156,13 +157,15 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(due_date, is_done);
             """
         )
-        # Migrate older DBs that predate campaign_id
+        # Migrate older DBs that predate campaign_id / platform
         cols = {
             str(r[1])
             for r in conn.execute("PRAGMA table_info(leads)").fetchall()
         }
         if "campaign_id" not in cols:
             conn.execute("ALTER TABLE leads ADD COLUMN campaign_id INTEGER")
+        if "platform" not in cols:
+            conn.execute("ALTER TABLE leads ADD COLUMN platform TEXT")
         conn.commit()
     try:
         from sentivo_extractor.cli.lead_engine.campaign_cli import ensure_schema

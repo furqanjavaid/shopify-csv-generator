@@ -29,7 +29,15 @@ def signal_continue():
     print("<<<CAPTCHA_DONE>>>", flush=True)
 
 
-# ─── Shopify Detection ───────────────────────────────────────────
+# ─── Platform Detection ──────────────────────────────────────────
+MIGRATION_PLATFORMS = frozenset(
+    {"wix", "squarespace", "weebly", "bigcartel", "wordpress"}
+)
+VALID_PLATFORMS = frozenset(
+    {"all", "shopify", "wix", "squarespace", "weebly", "bigcartel", "wordpress"}
+)
+
+
 def is_shopify(html_text):
     signals = [
         "cdn.shopify.com",
@@ -39,7 +47,164 @@ def is_shopify(html_text):
         "/cdn/shop/",
         "shopify-payment-button",
     ]
-    return any(s in html_text for s in signals)
+    return any(s in (html_text or "") for s in signals)
+
+
+def detect_platform(url, html_text="", headers=None):
+    """
+    Detect storefront platform from URL, HTTP headers, and page source.
+    Returns: shopify / wix / squarespace / wordpress / weebly / bigcartel / unknown
+    """
+    url_l = (url or "").lower()
+    html_l = (html_text or "").lower()
+    headers = headers or {}
+    header_blob = " ".join(
+        f"{k}:{v}".lower() for k, v in dict(headers).items()
+    )
+
+    # URL host hints
+    if "myshopify.com" in url_l or "cdn.shopify.com" in url_l:
+        return "shopify"
+    if "wixsite.com" in url_l or (
+        "wix.com" in url_l and "cdn.shopify.com" not in html_l
+    ):
+        return "wix"
+    if "squarespace.com" in url_l or "sqsp.net" in url_l:
+        return "squarespace"
+    if "weebly.com" in url_l:
+        return "weebly"
+    if "bigcartel.com" in url_l:
+        return "bigcartel"
+
+    # Headers
+    if "shopify" in header_blob:
+        return "shopify"
+    if "wix" in header_blob:
+        return "wix"
+    if "squarespace" in header_blob:
+        return "squarespace"
+    if "x-powered-by" in header_blob and "php" in header_blob and "wp-content" in html_l:
+        return "wordpress"
+
+    # Page source keywords (order matters — more specific first)
+    if is_shopify(html_text):
+        return "shopify"
+    if any(
+        s in html_l
+        for s in (
+            "static.wixstatic.com",
+            "wix.com/static",
+            "_wixcss",
+            "wix-thunderbolt",
+            "wixsite.com",
+        )
+    ):
+        return "wix"
+    if any(
+        s in html_l
+        for s in (
+            "squarespace.com",
+            "static1.squarespace.com",
+            "sqspcdn.com",
+            "squarespace-cdn",
+            "built with squarespace",
+        )
+    ):
+        return "squarespace"
+    if any(s in html_l for s in ("cdn.weebly.com", "weebly.com", "weeblycloud")):
+        return "weebly"
+    if any(s in html_l for s in ("bigcartel.com", "bcbits.com")):
+        return "bigcartel"
+    if any(
+        s in html_l
+        for s in (
+            "wp-content/",
+            "wp-includes/",
+            "woocommerce",
+            "wordpress",
+        )
+    ):
+        return "wordpress"
+
+    return "unknown"
+
+
+def normalize_platform_target(raw: str) -> str:
+    key = str(raw or "all").strip().lower().replace(" ", "")
+    aliases = {
+        "all": "all",
+        "allplatforms": "all",
+        "shopify": "shopify",
+        "wix": "wix",
+        "squarespace": "squarespace",
+        "weebly": "weebly",
+        "bigcartel": "bigcartel",
+        "wordpress": "wordpress",
+        "wordpress/woocommerce": "wordpress",
+        "woocommerce": "wordpress",
+        "wp": "wordpress",
+    }
+    return aliases.get(key, key if key in VALID_PLATFORMS else "all")
+
+
+def platform_matches_target(detected: str, target: str) -> bool:
+    """All Platforms = Shopify mode (current product behaviour)."""
+    detected = (detected or "unknown").lower()
+    target = normalize_platform_target(target)
+    if target in ("all", "shopify"):
+        return detected == "shopify"
+    return detected == target
+
+
+def build_platform_queries(platform: str, niche: str, location: str) -> list:
+    """Return list of (mode, query) where mode is 'maps' or 'search'."""
+    platform = normalize_platform_target(platform)
+    niche = (niche or "").strip()
+    location = (location or "").strip()
+    big_chains = ["Zara", "H&M", "Primark", "Next", "Marks Spencer"]
+    exclude_str = " ".join([f"-{b}" for b in big_chains[:5]])
+
+    if platform in ("all", "shopify"):
+        return [
+            ("maps", f"{niche} in {location}"),
+            ("maps", f"independent {niche} in {location}"),
+            ("maps", f'"{niche}" "online store" {location}'),
+            ("maps", f"{niche} boutique {location} {exclude_str}"),
+        ]
+    if platform == "wix":
+        return [
+            ("search", f"wix.com {niche} {location}"),
+            ("search", f'site:wixsite.com "{niche}" "{location}"'),
+            ("search", f'"{niche}" "{location}" "powered by wix"'),
+            ("maps", f"{niche} wix store {location}"),
+        ]
+    if platform == "squarespace":
+        return [
+            ("search", f"squarespace.com {niche} {location}"),
+            ("search", f'"{niche}" "{location}" "built with squarespace"'),
+            ("search", f'site:squarespace.com "{niche}" {location}'),
+            ("maps", f"{niche} squarespace {location}"),
+        ]
+    if platform == "weebly":
+        return [
+            ("search", f"weebly.com {niche} {location}"),
+            ("search", f'"{niche}" "{location}" weebly'),
+            ("maps", f"{niche} weebly {location}"),
+        ]
+    if platform == "bigcartel":
+        return [
+            ("search", f"bigcartel.com {niche} {location}"),
+            ("search", f'site:bigcartel.com "{niche}"'),
+            ("search", f'"{niche}" "{location}" bigcartel'),
+        ]
+    if platform == "wordpress":
+        return [
+            ("search", f'"{niche}" "{location}" woocommerce'),
+            ("search", f'"{niche}" "{location}" "powered by wordpress"'),
+            ("search", f"{niche} online store {location} wordpress"),
+            ("maps", f"{niche} wordpress shop {location}"),
+        ]
+    return [("maps", f"{niche} in {location}")]
 
 
 # ─── Email Extraction ────────────────────────────────────────────
@@ -734,6 +899,93 @@ def scrape_google_maps(industry, location, max_results, page):
     return businesses
 
 
+def scrape_google_search(query, max_results, page):
+    """
+    Scrape Google Search organic results for migration-platform targeting.
+    Returns list of {name, website, phone, rating, reviews}.
+    """
+    from urllib.parse import quote_plus, parse_qs, urlparse
+
+    businesses = []
+    search_url = f"https://www.google.com/search?q={quote_plus(query)}&num=20&hl=en"
+    log(f"[INFO] Opening Google Search: {query}")
+    page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
+    time.sleep(2)
+
+    if _is_captcha(page):
+        log("[WARNING] CAPTCHA detected — waiting for user to solve...")
+        signal_captcha()
+        for _ in range(180):
+            time.sleep(1)
+            if not _is_captcha(page):
+                break
+        signal_continue()
+        log("[INFO] CAPTCHA solved — continuing...")
+        time.sleep(2)
+
+    seen = set()
+    try:
+        links = page.locator("#search a[href]").all()
+    except Exception:
+        links = page.locator("a[href]").all()
+
+    skip_hosts = (
+        "google.",
+        "youtube.",
+        "facebook.",
+        "instagram.",
+        "twitter.",
+        "linkedin.",
+        "pinterest.",
+        "tiktok.",
+        "apple.com",
+        "microsoft.com",
+        "play.google",
+        "accounts.google",
+        "support.google",
+        "maps.google",
+    )
+
+    for link in links:
+        if len(businesses) >= max_results:
+            break
+        try:
+            href = link.get_attribute("href") or ""
+            text = (link.inner_text() or "").strip()
+            if not href:
+                continue
+            # Unwrap /url?q=
+            if "/url?" in href:
+                qs = parse_qs(urlparse(href).query)
+                href = (qs.get("q") or qs.get("url") or [href])[0]
+            if not href.startswith("http"):
+                continue
+            host = urlparse(href).netloc.lower()
+            if any(s in host for s in skip_hosts):
+                continue
+            domain = _normalize_domain(href)
+            if not domain or domain in seen:
+                continue
+            seen.add(domain)
+            name = text.split("\n")[0].strip() if text else domain
+            if len(name) < 2:
+                name = domain
+            businesses.append(
+                {
+                    "name": name[:120],
+                    "website": href,
+                    "phone": "",
+                    "rating": 0,
+                    "reviews": 0,
+                }
+            )
+        except Exception:
+            continue
+
+    log(f"[INFO] Google Search returned {len(businesses)} candidate URL(s)")
+    return businesses
+
+
 def _is_captcha(page):
     try:
         url = page.url.lower()
@@ -810,12 +1062,18 @@ def _save_lead_to_campaign(lead: dict, campaign_id: int, region: str) -> dict:
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     conn = sqlite3.connect(db_path("crm.db"))
     try:
+        # Ensure platform column exists (older DBs)
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(leads)").fetchall()}
+        if "platform" not in cols:
+            conn.execute("ALTER TABLE leads ADD COLUMN platform TEXT")
+
+        platform = (lead.get("platform") or "unknown").strip().lower() or "unknown"
         cur = conn.execute(
             """
             INSERT INTO leads (
                 brand_name, domain, email, region, score, phone, socials,
-                status, campaign_id, created_at, last_activity_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)
+                status, campaign_id, platform, created_at, last_activity_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?)
             """,
             (
                 (lead.get("name") or domain).strip(),
@@ -826,6 +1084,7 @@ def _save_lead_to_campaign(lead: dict, campaign_id: int, region: str) -> dict:
                 (lead.get("phone") or "").strip(),
                 json.dumps(socials, ensure_ascii=False),
                 int(campaign_id),
+                platform,
                 now,
                 now,
             ),
@@ -838,7 +1097,8 @@ def _save_lead_to_campaign(lead: dict, campaign_id: int, region: str) -> dict:
             """,
             (
                 lead_id,
-                f"Found via Lead Finder — campaign '{camp.get('name')}'",
+                f"Found via Lead Finder — campaign '{camp.get('name')}' "
+                f"(platform: {platform})",
                 now,
             ),
         )
@@ -880,6 +1140,11 @@ def main():
         default=None,
         help="Required campaign id (also accepted via stdin JSON campaignId)",
     )
+    parser.add_argument(
+        "--platform",
+        default="all",
+        help="Target platform: all|shopify|wix|squarespace|weebly|bigcartel|wordpress",
+    )
     args, _unknown = parser.parse_known_args()
 
     raw_stdin = sys.stdin.read() if not sys.stdin.isatty() else ""
@@ -892,6 +1157,12 @@ def main():
     industry = str(config.get("industry", "")).strip()
     location = str(config.get("location", "")).strip()
     max_leads = int(config.get("maxLeads", 50))
+    platform_target = normalize_platform_target(
+        args.platform
+        or config.get("platform")
+        or config.get("selectedPlatform")
+        or "all"
+    )
     campaign_id = args.campaign_id or config.get("campaignId") or config.get(
         "campaign_id"
     )
@@ -944,6 +1215,7 @@ def main():
 
     log(f"[INFO] Starting Lead Finder — {industry} in {location}")
     log(f"[INFO] Campaign: #{campaign_id} {camp['name']} ({camp['slug']})")
+    log(f"[INFO] Target platform: {platform_target}")
     log(f"[INFO] Max leads: {max_leads}")
     log(f"[INFO] Output: {output_folder}")
     log(f"[INFO] Campaign folder: {camp_root}")
@@ -954,7 +1226,11 @@ def main():
     })
 
     leads = []
+    platform_count = 0
+    migration_count = 0
     shopify_count = 0
+
+    query_plan = build_platform_queries(platform_target, industry, location)
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
@@ -968,58 +1244,67 @@ def main():
         page = context.new_page()
 
         try:
-            log("[INFO] Smart Mode: running 4 query variations for better coverage")
-
-            # Common big chains to exclude
-            big_chains = ["Zara", "H&M", "Primark", "Next", "Marks Spencer",
-                          "ASOS", "Topshop", "River Island", "New Look", "Uniqlo"]
-            exclude_str = " ".join([f"-{b}" for b in big_chains[:5]])
-
-            queries = [
-                f"{industry} in {location}",                          # Base
-                f"independent {industry} in {location}",              # Independent
-                f'"{industry}" "online store" {location}',            # Online focused
-                f"{industry} boutique {location} {exclude_str}",      # Exclude big chains
-            ]
-
+            log(
+                f"[INFO] Platform mode '{platform_target}': "
+                f"running {len(query_plan)} query variation(s)"
+            )
             all_businesses = []
-            seen_names = set()
+            seen_keys = set()
 
-            for i, query in enumerate(queries):
-                log(f"[INFO] Smart search {i+1}/4: {query}")
+            for i, (mode, query) in enumerate(query_plan):
+                log(f"[INFO] Search {i+1}/{len(query_plan)} [{mode}]: {query}")
                 try:
-                    results = scrape_google_maps(query, location, max_leads * 3, page)
-                    new = [b for b in results if b["name"] not in seen_names]
-                    seen_names.update(b["name"] for b in new)
+                    if mode == "search":
+                        results = scrape_google_search(query, max_leads * 3, page)
+                    else:
+                        results = scrape_google_maps(
+                            query, location, max_leads * 3, page
+                        )
+                    new = []
+                    for b in results:
+                        key = (
+                            (b.get("website") or "").strip().lower()
+                            or (b.get("name") or "").strip().lower()
+                        )
+                        if not key or key in seen_keys:
+                            continue
+                        seen_keys.add(key)
+                        new.append(b)
                     all_businesses.extend(new)
-                    log(f"[INFO] Found {len(new)} new businesses (total: {len(all_businesses)})")
+                    log(
+                        f"[INFO] Found {len(new)} new candidates "
+                        f"(total: {len(all_businesses)})"
+                    )
                 except Exception as e:
                     log(f"[WARNING] Query {i+1} failed: {e}")
                     continue
         except Exception as e:
-            log(f"[ERROR] Google Maps scraping failed: {e}")
+            log(f"[ERROR] Search scraping failed: {e}")
             browser.close()
             sys.exit(1)
 
         browser.close()
 
-    log(f"[INFO] Collected {len(all_businesses)} businesses — searching until {max_leads} Shopify stores found...")
+    log(
+        f"[INFO] Collected {len(all_businesses)} candidates — "
+        f"filtering for platform '{platform_target}' (max {max_leads})..."
+    )
 
     checked = 0
     for biz in all_businesses:
-        if shopify_count >= max_leads:
+        if platform_count >= max_leads:
             break
 
-        name    = biz["name"]
+        name = biz["name"]
         website = biz["website"]
-        phone   = biz["phone"]
-        rating  = biz.get("rating", 0)
+        phone = biz["phone"]
+        rating = biz.get("rating", 0)
         reviews = biz.get("reviews", 0)
         checked += 1
 
-        shopify  = False
-        email    = ""
+        email = ""
         has_site = False
+        detected = "unknown"
 
         log(f"[INFO] Checking [{checked}/{len(all_businesses)}]: {name}")
 
@@ -1027,99 +1312,121 @@ def main():
             if not website.startswith("http"):
                 website = "https://" + website
             try:
-                r = session.get(website, timeout=10)
-                if r.status_code == 200:
+                r = session.get(website, timeout=10, allow_redirects=True)
+                if r.status_code < 400:
                     has_site = True
-                    shopify  = is_shopify(r.text)
                     homepage_html = r.text
-                    # Homepage + footer + contact/about/team/policy pages
+                    detected = detect_platform(
+                        r.url or website, homepage_html, headers=r.headers
+                    )
                     email = pick_best_email(
                         [
                             extract_email(homepage_html, store_url=website),
                             extract_footer_emails(homepage_html, store_url=website),
-                            get_contact_email(website, session, homepage_html=homepage_html),
+                            get_contact_email(
+                                website, session, homepage_html=homepage_html
+                            ),
                         ],
                         store_url=website,
                     )
-                    if shopify:
+                    if not platform_matches_target(detected, platform_target):
+                        log(
+                            f"[INFO]   → Skip ({detected}) — target is {platform_target}"
+                        )
+                        time.sleep(0.2)
+                        continue
+
+                    platform_count += 1
+                    if detected == "shopify":
                         shopify_count += 1
-                        log(f"[INFO] ✓ Shopify found ({shopify_count}/{max_leads}): {name}")
+                    elif detected in MIGRATION_PLATFORMS:
+                        migration_count += 1
 
-                        deep = {"whatsapp": "", "socials": {}}
-                        socials = {}
+                    log(
+                        f"[INFO] ✓ {detected} found "
+                        f"({platform_count}/{max_leads}): {name}"
+                    )
 
-                        # Pass 2 — extract phone from homepage if missing
-                        if not phone and has_site:
-                            try:
-                                phone_from_site = extract_phone_from_html(homepage_html)
-                                if phone_from_site:
-                                    phone = phone_from_site
-                                    log(f"[INFO]   → Phone from site: {phone}")
-                            except Exception:
-                                pass
+                    deep = {"whatsapp": "", "socials": {}}
+                    socials = {}
 
-                        # Extract socials from homepage
-                        if has_site:
-                            try:
-                                socials = extract_socials_from_html(homepage_html)
-                                if socials:
-                                    log(f"[INFO]   → Socials: {list(socials.keys())}")
-                            except Exception:
-                                pass
+                    if not phone and has_site:
+                        try:
+                            phone_from_site = extract_phone_from_html(homepage_html)
+                            if phone_from_site:
+                                phone = phone_from_site
+                                log(f"[INFO]   → Phone from site: {phone}")
+                        except Exception:
+                            pass
 
-                        # Pass 3 — deep contact scrape if phone/email still missing
-                        if not email or not phone:
-                            log(f"[INFO]   → Running deep contact scrape...")
-                            deep = deep_scrape_contact(
-                                website, session, homepage_html=homepage_html
-                            )
-                            upgraded = pick_best_email(
-                                [email, deep.get("email", "")],
-                                store_url=website,
-                            )
-                            if upgraded and upgraded != email:
-                                email = upgraded
-                                log(f"[INFO]   → Email from contact page: {email}")
-                            elif not email and deep.get("email"):
-                                email = deep["email"]
-                                log(f"[INFO]   → Email from contact page: {email}")
-                            if not phone and deep["phone"]:
-                                phone = deep["phone"]
-                                log(f"[INFO]   → Phone from contact page: {phone}")
-                            if deep["whatsapp"]:
-                                log(f"[INFO]   → WhatsApp: {deep['whatsapp']}")
-                            if not socials and deep["socials"]:
-                                socials = deep["socials"]
+                    if has_site:
+                        try:
+                            socials = extract_socials_from_html(homepage_html)
+                            if socials:
+                                log(f"[INFO]   → Socials: {list(socials.keys())}")
+                        except Exception:
+                            pass
 
-                        leads.append({
-                            "name":      name,
-                            "website":   website,
-                            "shopify":   "Yes",
-                            "email":     email,
-                            "phone":     phone,
-                            "whatsapp":  deep.get("whatsapp", ""),
+                    if not email or not phone:
+                        log("[INFO]   → Running deep contact scrape...")
+                        deep = deep_scrape_contact(
+                            website, session, homepage_html=homepage_html
+                        )
+                        upgraded = pick_best_email(
+                            [email, deep.get("email", "")],
+                            store_url=website,
+                        )
+                        if upgraded and upgraded != email:
+                            email = upgraded
+                            log(f"[INFO]   → Email from contact page: {email}")
+                        elif not email and deep.get("email"):
+                            email = deep["email"]
+                            log(f"[INFO]   → Email from contact page: {email}")
+                        if not phone and deep.get("phone"):
+                            phone = deep["phone"]
+                            log(f"[INFO]   → Phone from contact page: {phone}")
+                        if deep.get("whatsapp"):
+                            log(f"[INFO]   → WhatsApp: {deep['whatsapp']}")
+                        if not socials and deep.get("socials"):
+                            socials = deep["socials"]
+
+                    leads.append(
+                        {
+                            "name": name,
+                            "website": website,
+                            "shopify": "Yes" if detected == "shopify" else "No",
+                            "platform": detected,
+                            "email": email,
+                            "phone": phone,
+                            "whatsapp": deep.get("whatsapp", ""),
                             "instagram": socials.get("instagram", ""),
-                            "facebook":  socials.get("facebook", ""),
-                            "tiktok":    socials.get("tiktok", ""),
-                            "rating":    rating,
-                            "reviews":   reviews,
-                            "score":     score_lead(
-                                True, bool(email), bool(phone),
-                                has_site, rating, reviews
+                            "facebook": socials.get("facebook", ""),
+                            "tiktok": socials.get("tiktok", ""),
+                            "rating": rating,
+                            "reviews": reviews,
+                            "score": score_lead(
+                                detected == "shopify",
+                                bool(email),
+                                bool(phone),
+                                has_site,
+                                rating,
+                                reviews,
                             ),
-                        })
-            except Exception:
-                pass
+                        }
+                    )
+            except Exception as e:
+                log(f"[WARNING] Check failed for {name}: {e}")
 
         time.sleep(0.3)
 
-    if shopify_count < max_leads:
-        log(f"[WARNING] Only found {shopify_count}/{max_leads} Shopify stores from this search pool.")
+    if platform_count < max_leads:
+        log(
+            f"[WARNING] Only found {platform_count}/{max_leads} "
+            f"'{platform_target}' stores from this search pool."
+        )
 
-    # Sort by score
     leads.sort(key=lambda x: x["score"], reverse=True)
 
-    # Domain dedupe + save into CRM under this campaign
     saved_leads = []
     skipped = 0
     for lead in leads:
@@ -1138,11 +1445,20 @@ def main():
             log(f"[WARNING] Failed to save lead {lead.get('name')}: {e}")
             skipped += 1
 
-    # Save CSV into this run's leads folder + campaign leads folder
     fieldnames = [
-        "name", "website", "shopify", "email",
-        "phone", "whatsapp", "instagram", "facebook",
-        "tiktok", "rating", "reviews", "score"
+        "name",
+        "website",
+        "platform",
+        "shopify",
+        "email",
+        "phone",
+        "whatsapp",
+        "instagram",
+        "facebook",
+        "tiktok",
+        "rating",
+        "reviews",
+        "score",
     ]
     csv_path = os.path.join(output_folder, "leads.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
@@ -1159,19 +1475,24 @@ def main():
     except Exception as e:
         log(f"[WARNING] Could not write campaign CSV: {e}")
 
-    log(f"[INFO] Total Shopify found: {len(leads)}")
+    log(f"[INFO] Total matched: {len(leads)}")
+    log(f"[INFO] Platform detected: {platform_count}")
+    log(f"[INFO] Migration targets: {migration_count}")
+    log(f"[INFO] Shopify: {shopify_count}")
     log(f"[INFO] Saved to campaign: {len(saved_leads)} (skipped duplicates: {skipped})")
-    log(f"[INFO] Shopify detected: {shopify_count}")
     log(f"[INFO] CSV saved: {csv_path}")
     log(f"[INFO] Done.")
 
     result = {
-        "leads":         saved_leads or leads,
+        "leads": saved_leads or leads,
         "shopify_count": shopify_count,
-        "csv_path":      csv_path,
-        "campaign_id":   int(campaign_id),
+        "platform_count": platform_count,
+        "migration_count": migration_count,
+        "platform": platform_target,
+        "csv_path": csv_path,
+        "campaign_id": int(campaign_id),
         "campaign_name": camp.get("name"),
-        "saved_count":   len(saved_leads),
+        "saved_count": len(saved_leads),
         "skipped_count": skipped,
     }
     print(f"<<<RESULT>>>{json.dumps(result)}", flush=True)

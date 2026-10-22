@@ -4340,6 +4340,77 @@
         return "#C62828";
       }
 
+      let selectedPlatform = "all";
+
+      function leNormalizePlatform(raw) {
+        const key = String(raw || "unknown").trim().toLowerCase();
+        if (key === "woocommerce" || key === "wordpress / woocommerce" || key === "wp")
+          return "wordpress";
+        if (
+          [
+            "shopify",
+            "wix",
+            "squarespace",
+            "weebly",
+            "bigcartel",
+            "wordpress",
+            "unknown",
+          ].includes(key)
+        )
+          return key;
+        if (String(raw || "").toLowerCase() === "yes") return "shopify";
+        return "unknown";
+      }
+
+      function lePlatformLabel(platform) {
+        const p = leNormalizePlatform(platform);
+        const labels = {
+          shopify: "Shopify",
+          wix: "Wix",
+          squarespace: "Squarespace",
+          weebly: "Weebly",
+          bigcartel: "BigCartel",
+          wordpress: "WordPress",
+          unknown: "Unknown",
+        };
+        return labels[p] || "Unknown";
+      }
+
+      function lePlatformBadgeHtml(platform) {
+        const p = leNormalizePlatform(platform);
+        return `<span class="le-badge-platform ${escapeHtml(p)}">${escapeHtml(
+          lePlatformLabel(p)
+        )}</span>`;
+      }
+
+      function leSetFinderPlatformStats(platformCount, migrationCount) {
+        const platEl = document.getElementById("le-finder-platform-count");
+        const migEl = document.getElementById("le-finder-migration-count");
+        // Legacy id fallback if an older HTML fragment is still cached
+        const legacy = document.getElementById("le-finder-shopify");
+        if (platformCount != null) {
+          const n = String(platformCount);
+          if (platEl) platEl.textContent = n;
+          if (legacy) legacy.textContent = n;
+        }
+        if (migrationCount != null && migEl) {
+          migEl.textContent = String(migrationCount);
+        }
+      }
+
+      function leCountMigrationTargets(leads) {
+        const migration = new Set([
+          "wix",
+          "squarespace",
+          "weebly",
+          "bigcartel",
+          "wordpress",
+        ]);
+        return (leads || []).filter((l) =>
+          migration.has(leNormalizePlatform(l.platform || (l.shopify === "Yes" ? "shopify" : "")))
+        ).length;
+      }
+
       function renderLeadFinderTable(leads) {
         const tbody = document.getElementById("le-finder-tbody");
         const empty = document.getElementById("le-finder-empty");
@@ -4355,7 +4426,9 @@
           let href = site;
           if (site && !/^https?:\/\//i.test(site)) href = "https://" + site;
           const domain = site ? extractDomain(href) : "";
-          const shopifyYes = String(lead.shopify || "").toLowerCase() === "yes";
+          const platform =
+            lead.platform ||
+            (String(lead.shopify || "").toLowerCase() === "yes" ? "shopify" : "unknown");
           const score = lead.score != null ? lead.score : 0;
           tr.innerHTML =
             `<td class="le-truncate" title="${escapeHtml(lead.name || "")}">${escapeHtml(lead.name || "")}</td>` +
@@ -4364,9 +4437,7 @@
                 ? `<a class="link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(site)}">${escapeHtml(domain)}</a>`
                 : "—"
             }</td>` +
-            `<td class="le-cell-center"><span class="le-badge ${shopifyYes ? "le-badge-yes" : "le-badge-no"}">${
-              shopifyYes ? "Yes" : "No"
-            }</span></td>` +
+            `<td class="le-cell-center">${lePlatformBadgeHtml(platform)}</td>` +
             `<td class="le-truncate" title="${escapeHtml(lead.email || "")}">${escapeHtml(lead.email || "—")}</td>` +
             `<td class="le-cell-center" style="font-weight:700;color:${leLeadScoreColor(score)}">${escapeHtml(String(score))}</td>`;
           tbody.appendChild(tr);
@@ -4376,11 +4447,15 @@
       if (api()) {
         api().onLeadFinderLog((line) => {
           appendLog(leFinderLog, line);
-          const shopifyMatch = String(line || "").match(/Shopify found \((\d+)\/(\d+)\)/i);
-          if (shopifyMatch) {
-            document.getElementById("le-finder-shopify").textContent = shopifyMatch[1];
-            document.getElementById("le-finder-count").textContent = shopifyMatch[1];
-            const pct = Math.round((parseInt(shopifyMatch[1], 10) / parseInt(shopifyMatch[2], 10)) * 100);
+          const platMatch = String(line || "").match(
+            /(?:✓\s+)?(?:shopify|wix|squarespace|weebly|bigcartel|wordpress|platform)\s+found\s+\((\d+)\/(\d+)\)/i
+          );
+          if (platMatch) {
+            document.getElementById("le-finder-count").textContent = platMatch[1];
+            leSetFinderPlatformStats(platMatch[1], null);
+            const pct = Math.round(
+              (parseInt(platMatch[1], 10) / parseInt(platMatch[2], 10)) * 100
+            );
             setProgress(
               document.getElementById("le-finder-progress-fill"),
               document.getElementById("le-finder-progress-pct"),
@@ -4388,6 +4463,15 @@
               pct,
               String(line).slice(0, 80)
             );
+          }
+          const migMatch = String(line || "").match(/Migration targets:\s*(\d+)/i);
+          if (migMatch) {
+            const migEl = document.getElementById("le-finder-migration-count");
+            if (migEl) migEl.textContent = migMatch[1];
+          }
+          const platTotalMatch = String(line || "").match(/Platform detected:\s*(\d+)/i);
+          if (platTotalMatch) {
+            leSetFinderPlatformStats(platTotalMatch[1], null);
           }
           const checkMatch = String(line || "").match(/Checking \[(\d+)\/(\d+)\]/);
           if (checkMatch) {
@@ -4417,11 +4501,25 @@
           leLeads = result.leads || [];
           leCsvPath = result.csv_path || "";
           document.getElementById("le-finder-count").textContent = String(leLeads.length);
-          document.getElementById("le-finder-shopify").textContent = String(result.shopify_count || leLeads.length);
+          const platCount =
+            result.platform_count != null
+              ? result.platform_count
+              : result.shopify_count != null
+                ? result.shopify_count
+                : leLeads.length;
+          const migCount =
+            result.migration_count != null
+              ? result.migration_count
+              : leCountMigrationTargets(leLeads);
+          leSetFinderPlatformStats(platCount, migCount);
           renderLeadFinderTable(leLeads);
           document.getElementById("le-finder-next").disabled = leLeads.length === 0;
           document.getElementById("le-finder-export").disabled = leLeads.length === 0;
-          appendLog(leFinderLog, `[INFO] Results ready: ${leLeads.length} Shopify lead(s).`);
+          appendLog(
+            leFinderLog,
+            `[INFO] Results ready: ${leLeads.length} lead(s) ` +
+              `(platform detected: ${platCount}, migration targets: ${migCount}).`
+          );
         });
 
         api().onLeadFinderDone((payload) => {
@@ -4449,9 +4547,17 @@
               leLeads = payload.result.leads || leLeads;
               leCsvPath = payload.result.csv_path || leCsvPath;
               document.getElementById("le-finder-count").textContent = String(leLeads.length);
-              document.getElementById("le-finder-shopify").textContent = String(
-                payload.result.shopify_count || leLeads.length
-              );
+              const platCount =
+                payload.result.platform_count != null
+                  ? payload.result.platform_count
+                  : payload.result.shopify_count != null
+                    ? payload.result.shopify_count
+                    : leLeads.length;
+              const migCount =
+                payload.result.migration_count != null
+                  ? payload.result.migration_count
+                  : leCountMigrationTargets(leLeads);
+              leSetFinderPlatformStats(platCount, migCount);
               renderLeadFinderTable(leLeads);
               document.getElementById("le-finder-next").disabled = leLeads.length === 0;
               document.getElementById("le-finder-export").disabled = leLeads.length === 0;
@@ -4626,6 +4732,14 @@
 
       leWireFinderCampaignUi();
 
+      const lePlatformSelect = document.getElementById("le-platform");
+      if (lePlatformSelect) {
+        selectedPlatform = lePlatformSelect.value || "all";
+        lePlatformSelect.addEventListener("change", () => {
+          selectedPlatform = lePlatformSelect.value || "all";
+        });
+      }
+
       leFinderRun.addEventListener("click", async () => {
         const bridge = api();
         if (!bridge || !bridge.runLeadFinder) {
@@ -4707,7 +4821,9 @@
         document.getElementById("le-finder-next").disabled = true;
         document.getElementById("le-finder-export").disabled = true;
         document.getElementById("le-finder-count").textContent = "0";
-        document.getElementById("le-finder-shopify").textContent = "0";
+        leSetFinderPlatformStats(0, 0);
+        const platformSel = document.getElementById("le-platform");
+        selectedPlatform = (platformSel && platformSel.value) || "all";
         leFinderRun.disabled = true;
         leFinderStop.disabled = false;
         document.getElementById("le-finder-status").textContent = "Running";
@@ -4727,6 +4843,8 @@
             maxLeads,
             campaignId,
             campaign_id: campaignId,
+            platform: selectedPlatform,
+            selectedPlatform,
           });
         } catch (err) {
           leStopTimer(leFinderTimer, "le-finder-timer");
@@ -5769,11 +5887,13 @@
               : null;
           // Instant paint: N/A if no numeric audit_score (no hang on Score column)
           const scoreHtml = crmScoreBadge(knownScore);
+          const platform = lead.platform || "unknown";
           tr.innerHTML =
             `<td class="le-truncate" title="${escapeHtml(lead.brand_name || "")}">${escapeHtml(lead.brand_name || "—")}</td>` +
             `<td class="le-truncate" title="${escapeHtml(lead.domain || "")}">${escapeHtml(lead.domain || "—")}</td>` +
             `<td class="le-truncate" title="${escapeHtml(lead.email || "")}">${escapeHtml(lead.email || "—")}</td>` +
             `<td class="le-truncate" title="${escapeHtml(campName)}">${escapeHtml(campName)}</td>` +
+            `<td class="le-cell-center">${lePlatformBadgeHtml(platform)}</td>` +
             `<td class="le-region">${escapeHtml(lead.region || "—")}</td>` +
             `<td class="le-cell-center" data-crm-score-id="${lead.id}">${scoreHtml}</td>` +
             `<td><span class="le-badge le-badge-status ${crmStatusClass(status)}">${escapeHtml(crmStatusLabel(status))}</span></td>` +

@@ -288,6 +288,25 @@
   .le-badge-score.green { background: #2E7D32; }
   .le-badge-score.gray { background: #78909C; }
 
+  .le-badge-platform {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #fff;
+    text-transform: capitalize;
+    white-space: nowrap;
+  }
+  .le-badge-platform.shopify { background: #2E7D32; }
+  .le-badge-platform.wix,
+  .le-badge-platform.squarespace,
+  .le-badge-platform.weebly { background: #E65100; }
+  .le-badge-platform.wordpress { background: #1565C0; }
+  .le-badge-platform.bigcartel { background: #6A1B9A; }
+  .le-badge-platform.unknown,
+  .le-badge-platform.gray { background: #78909C; }
+
   .le-badge-status {
     color: #fff;
     max-width: 100%;
@@ -832,8 +851,12 @@
             <span class="le-status-val" id="le-finder-count">0</span>
           </div>
           <div class="le-stat-card">
-            <span class="le-status-label">Shopify Detected</span>
-            <span class="le-status-val" id="le-finder-shopify">0</span>
+            <span class="le-status-label">Platform Detected</span>
+            <span class="le-status-val" id="le-finder-platform-count">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Migration Targets</span>
+            <span class="le-status-val" id="le-finder-migration-count">0</span>
           </div>
         </div>
 
@@ -855,6 +878,20 @@
             </select>
           </div>
           <p class="card-caption" id="le-campaign-hint" style="margin-top:8px">Select or name a campaign to enable Find Leads.</p>
+        </div>
+
+        <div class="le-campaign-box" id="le-finder-platform-box">
+          <label class="field-label" for="le-platform">Target Platform</label>
+          <p class="card-caption" style="margin:0 0 6px">Which platform are you targeting for migration or audit?</p>
+          <select class="select" id="le-platform">
+            <option value="all" selected>All Platforms</option>
+            <option value="shopify">Shopify (audit/CRO)</option>
+            <option value="wix">Wix (migration)</option>
+            <option value="squarespace">Squarespace (migration)</option>
+            <option value="weebly">Weebly (migration)</option>
+            <option value="bigcartel">BigCartel (migration)</option>
+            <option value="wordpress">WordPress / WooCommerce (migration)</option>
+          </select>
         </div>
 
         <label class="field-label" for="le-industry">Industry / Niche</label>
@@ -888,21 +925,21 @@
 
       <section class="card">
         <h2 class="card-title">Results</h2>
-        <p class="card-caption">Shopify stores found — review before proceeding to audit</p>
+        <p class="card-caption">Stores found for the selected platform — review before proceeding</p>
         <div class="le-table-wrap">
           <table class="le-table" id="le-finder-table">
             <colgroup>
-              <col style="width:28%" />
               <col style="width:24%" />
-              <col style="width:12%" />
-              <col style="width:24%" />
-              <col style="width:12%" />
+              <col style="width:22%" />
+              <col style="width:14%" />
+              <col style="width:22%" />
+              <col style="width:10%" />
             </colgroup>
             <thead>
               <tr>
                 <th>Business Name</th>
                 <th>Website</th>
-                <th class="le-cell-center">Shopify</th>
+                <th class="le-cell-center">Platform</th>
                 <th>Email</th>
                 <th class="le-cell-center">Score</th>
               </tr>
@@ -1233,15 +1270,16 @@
               <table class="le-table" id="le-crm-table">
                 <thead>
                   <tr>
-                    <th style="width:12%">Brand</th>
-                    <th style="width:11%">Domain</th>
-                    <th style="width:12%">Email</th>
-                    <th style="width:10%">Campaign</th>
-                    <th style="width:6%">Region</th>
-                    <th style="width:6%" class="le-cell-center">Score</th>
-                    <th style="width:10%">Status</th>
-                    <th style="width:11%">Outreach</th>
-                    <th style="width:10%">Last Activity</th>
+                    <th style="width:11%">Brand</th>
+                    <th style="width:10%">Domain</th>
+                    <th style="width:11%">Email</th>
+                    <th style="width:9%">Campaign</th>
+                    <th style="width:9%">Platform</th>
+                    <th style="width:5%">Region</th>
+                    <th style="width:5%" class="le-cell-center">Score</th>
+                    <th style="width:9%">Status</th>
+                    <th style="width:10%">Outreach</th>
+                    <th style="width:9%">Last Activity</th>
                     <th style="width:12%">Actions</th>
                   </tr>
                 </thead>
