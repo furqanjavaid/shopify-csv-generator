@@ -562,6 +562,90 @@
   .le-badge-status.gray { background: #78909C; }
   .le-badge-status.purple { background: #6A1B9A; }
   .le-badge-status.teal { background: #00695C; }
+
+  /* Retention */
+  .le-ret-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin: 0 0 14px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid #C62828;
+    background: rgba(198, 40, 40, 0.08);
+    color: #B71C1C;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .le-ret-banner.visible {
+    display: flex;
+  }
+
+  .le-ret-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(13, 27, 42, 0.4);
+    z-index: 1300;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 200ms ease;
+  }
+
+  .le-ret-modal-backdrop.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .le-ret-modal {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%) scale(0.96);
+    width: min(520px, 94vw);
+    max-height: 86vh;
+    overflow: auto;
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: 0 16px 48px rgba(13, 27, 42, 0.2);
+    z-index: 1310;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 200ms ease, transform 200ms ease;
+  }
+
+  .le-ret-modal.open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate(-50%, -50%) scale(1);
+  }
+
+  .le-ret-modal-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 18px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .le-ret-modal-body {
+    padding: 14px 18px 22px;
+  }
+
+  .le-ret-upsell {
+    margin: 10px 0 14px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid #8B1A2E;
+    background: #FBF5F6;
+    color: #8B1A2E;
+    font-size: 13px;
+    font-weight: 700;
+  }
 </style>
 
 <header>
@@ -1026,35 +1110,83 @@
         <div class="le-card-header">
           <div>
             <h2 class="card-title">Retention Monitor</h2>
-            <p class="card-caption">Auto-audit existing clients monthly and alert on score drops</p>
+            <p class="card-caption">Keep Won clients warm — inactivity alerts and upsell suggestions</p>
           </div>
-          <span class="le-timer-badge" id="le-retention-timer">00:00</span>
+          <div class="btn-row" style="margin:0">
+            <button class="btn-outline" type="button" id="le-ret-sync">Sync Won Clients →</button>
+            <button class="btn-outline" type="button" id="le-ret-refresh">Refresh →</button>
+          </div>
+        </div>
+
+        <div class="le-ret-banner" id="le-ret-due-banner">
+          <span id="le-ret-due-text">0 clients due for contact</span>
+          <button class="le-btn-compact" type="button" id="le-ret-due-view">View due →</button>
         </div>
 
         <div class="le-status-row">
           <div class="le-stat-card">
-            <span class="le-status-label">Status</span>
-            <span class="le-status-val" id="le-retention-status">Idle</span>
+            <span class="le-status-label">Total Clients</span>
+            <span class="le-status-val" id="le-ret-stat-total">0</span>
           </div>
           <div class="le-stat-card">
-            <span class="le-status-label">Clients Monitored</span>
-            <span class="le-status-val" id="le-retention-count">0</span>
+            <span class="le-status-label">Due for Contact</span>
+            <span class="le-status-val" id="le-ret-stat-due">0</span>
           </div>
           <div class="le-stat-card">
-            <span class="le-status-label">Alerts</span>
-            <span class="le-status-val" id="le-retention-alerts">0</span>
+            <span class="le-status-label">Contacted This Month</span>
+            <span class="le-status-val" id="le-ret-stat-contacted">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Churned</span>
+            <span class="le-status-val" id="le-ret-stat-churned">0</span>
           </div>
         </div>
 
-        <div class="btn-row">
-          <button class="btn-primary" type="button" id="le-retention-run">Run Monitor →</button>
-          <button class="btn-stop" type="button" id="le-retention-stop" disabled>Stop →</button>
+        <div class="le-crm-filters">
+          <div class="field">
+            <label class="field-label" for="le-ret-filter-status">Status</label>
+            <select class="select" id="le-ret-filter-status">
+              <option value="">All statuses</option>
+              <option value="active" selected>Active</option>
+              <option value="paused">Paused</option>
+              <option value="churned">Churned</option>
+            </select>
+          </div>
         </div>
 
-        <div class="log" id="le-retention-log">
-          <span class="log-line">Add closed clients to CRM first, then run the monitor.</span>
+        <div class="le-table-wrap">
+          <table class="le-table" id="le-ret-table">
+            <thead>
+              <tr>
+                <th style="width:12%">Brand</th>
+                <th style="width:12%">Email</th>
+                <th style="width:7%">Region</th>
+                <th style="width:12%">Last Work</th>
+                <th style="width:10%">Last Contact</th>
+                <th style="width:10%">Next Follow-up</th>
+                <th style="width:8%" class="le-cell-center">Overdue</th>
+                <th style="width:12%">Upsell</th>
+                <th style="width:17%">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="le-ret-tbody"></tbody>
+          </table>
         </div>
+        <div class="empty-row le-empty" id="le-ret-empty">No retention clients yet. Mark CRM leads as Won, then Sync.</div>
+        <button class="btn-primary mt-16" type="button" id="le-retention-next" disabled>Proceed to Inbound Trap →</button>
       </section>
+    </div>
+
+    <div class="le-ret-modal-backdrop" id="le-ret-modal-backdrop"></div>
+    <div class="le-ret-modal" id="le-ret-modal" role="dialog" aria-modal="true" aria-hidden="true">
+      <div class="le-ret-modal-header">
+        <div>
+          <h2 class="card-title" id="le-ret-modal-title" style="border:0;padding:0;margin:0">Client</h2>
+          <p class="card-caption" id="le-ret-modal-sub" style="margin:4px 0 0">—</p>
+        </div>
+        <button class="le-btn-compact" type="button" id="le-ret-modal-close">Close</button>
+      </div>
+      <div class="le-ret-modal-body" id="le-ret-modal-body"></div>
     </div>
 
     <!-- STEP 7: Inbound Trap -->

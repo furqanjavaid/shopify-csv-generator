@@ -25,6 +25,23 @@ const crmBridge = {
   stopScheduler: () => ipcRenderer.send("crm:stop-scheduler"),
 };
 
+const retentionBridge = {
+  sync: () => ipcRenderer.invoke("retention:sync"),
+  getAll: (filters) => ipcRenderer.invoke("retention:getAll", filters || {}),
+  getDue: () => ipcRenderer.invoke("retention:getDue"),
+  logTouchpoint: (id, type, notes) =>
+    ipcRenderer.invoke("retention:logTouchpoint", { id, type, notes }),
+  setFollowup: (id, date, notes) =>
+    ipcRenderer.invoke("retention:setFollowup", { id, date, notes }),
+  getUpsellSuggestion: (id) =>
+    ipcRenderer.invoke("retention:getUpsellSuggestion", { id }),
+  getStats: () => ipcRenderer.invoke("retention:getStats"),
+  markChurned: (id) => ipcRenderer.invoke("retention:markChurned", { id }),
+  getDetail: (id) => ipcRenderer.invoke("retention:getDetail", { id }),
+  setWork: (id, text) => ipcRenderer.invoke("retention:setWork", { id, text }),
+  startScheduler: () => ipcRenderer.invoke("retention:start-scheduler"),
+};
+
 contextBridge.exposeInMainWorld("sentivo", {
   runScraper: (config) => ipcRenderer.invoke("run-scraper", config),
   stopScraper: () => ipcRenderer.invoke("stop-scraper"),
@@ -136,6 +153,9 @@ contextBridge.exposeInMainWorld("sentivo", {
   crmGetStats: () => crmBridge.getStats(),
   onCrmLog: (cb) => subscribe("crm-log", cb),
   onCrmResult: (cb) => subscribe("crm-result", cb),
+  retention: retentionBridge,
+  onRetentionLog: (cb) => subscribe("retention-log", cb),
+  onRetentionResult: (cb) => subscribe("retention-result", cb),
   runStoreAuditor: (config) => ipcRenderer.invoke("run-store-auditor", config),
   stopStoreAuditor: () => ipcRenderer.send("stop-store-auditor"),
   onStoreAuditorLog: (cb) => subscribe("store-auditor-log", cb),
@@ -154,4 +174,5 @@ contextBridge.exposeInMainWorld("sentivo", {
 
 contextBridge.exposeInMainWorld("electronAPI", {
   crm: crmBridge,
+  retention: retentionBridge,
 });

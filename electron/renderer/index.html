@@ -864,6 +864,10 @@
             <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 3c1.93 0 3.5 1.57 3.5 3.5S13.93 13 12 13s-3.5-1.57-3.5-3.5S10.07 6 12 6zm7 13H5v-.23c0-.62.28-1.2.76-1.58C7.14 16.1 9.3 15.5 12 15.5s4.86.6 6.24 1.69c.48.38.76.97.76 1.58V19z"/></svg>
             CRM
           </button>
+          <button class="nav-item" type="button" data-page="retention">
+            <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>
+            Retention
+          </button>
         </div>
 
         <div class="nav-group">
@@ -1314,18 +1318,23 @@
 
   <script>
     function showPage(pageId) {
-      if (pageId === "crm") {
+      if (pageId === "crm" || pageId === "retention") {
         document.querySelectorAll(".page").forEach((el) => {
           el.classList.toggle("active", el.id === "page-leads");
         });
         document.querySelectorAll(".nav-item").forEach((btn) => {
-          btn.classList.toggle("active", btn.dataset.page === "crm");
+          btn.classList.toggle("active", btn.dataset.page === pageId);
         });
-        if (typeof window.__leOpenCrm === "function") {
-          window.__leOpenCrm();
+        if (pageId === "crm") {
+          if (typeof window.__leOpenCrm === "function") {
+            window.__leOpenCrm();
+          } else {
+            window.__leOpenCrmPending = true;
+          }
+        } else if (typeof window.__leOpenRetention === "function") {
+          window.__leOpenRetention();
         } else {
-          // Lead Engine HTML may still be loading
-          window.__leOpenCrmPending = true;
+          window.__leOpenRetentionPending = true;
         }
         return;
       }
@@ -5462,6 +5471,320 @@
       if (window.__leOpenCrmPending) {
         window.__leOpenCrmPending = false;
         window.__leOpenCrm();
+      }
+
+      // Step 6: Retention Monitor
+      const RET_TOUCH_TYPES = [
+        "check_in",
+        "upsell_sent",
+        "reply_received",
+        "call_done",
+        "project_started",
+      ];
+
+      function retentionApi() {
+        const bridge = api();
+        if (bridge && bridge.retention) return bridge.retention;
+        if (window.electronAPI && window.electronAPI.retention) {
+          return window.electronAPI.retention;
+        }
+        return null;
+      }
+
+      function retFmtDate(raw) {
+        if (!raw) return "—";
+        const s = String(raw);
+        return s.length >= 10 ? s.slice(0, 10) : s;
+      }
+
+      function closeRetModal() {
+        const modal = document.getElementById("le-ret-modal");
+        const backdrop = document.getElementById("le-ret-modal-backdrop");
+        if (modal) {
+          modal.classList.remove("open");
+          modal.setAttribute("aria-hidden", "true");
+        }
+        if (backdrop) backdrop.classList.remove("open");
+      }
+
+      async function renderRetStats() {
+        const ret = retentionApi();
+        if (!ret || !ret.getStats) return;
+        try {
+          const result = await ret.getStats();
+          const stats = (result && result.stats) || {};
+          document.getElementById("le-ret-stat-total").textContent = String(
+            stats.total_clients != null ? stats.total_clients : 0
+          );
+          document.getElementById("le-ret-stat-due").textContent = String(
+            stats.due_for_contact != null ? stats.due_for_contact : 0
+          );
+          document.getElementById("le-ret-stat-contacted").textContent = String(
+            stats.contacted_this_month != null ? stats.contacted_this_month : 0
+          );
+          document.getElementById("le-ret-stat-churned").textContent = String(
+            stats.churned_count != null ? stats.churned_count : 0
+          );
+          const nextBtn = document.getElementById("le-retention-next");
+          if (nextBtn) {
+            nextBtn.disabled = !(stats.total_clients > 0);
+          }
+        } catch (_err) {
+          /* ignore */
+        }
+      }
+
+      async function renderRetDueBanner() {
+        const ret = retentionApi();
+        const banner = document.getElementById("le-ret-due-banner");
+        const text = document.getElementById("le-ret-due-text");
+        if (!ret || !ret.getDue || !banner) return;
+        try {
+          const result = await ret.getDue();
+          const due = (result && result.clients) || [];
+          if (!due.length) {
+            banner.classList.remove("visible");
+            return;
+          }
+          const names = due
+            .slice(0, 3)
+            .map((c) => c.brand_name || "#" + c.id)
+            .join(", ");
+          text.textContent =
+            due.length === 1
+              ? `1 client due for contact: ${names}`
+              : `${due.length} clients due for contact: ${names}${
+                  due.length > 3 ? "…" : ""
+                }`;
+          banner.classList.add("visible");
+        } catch (_err) {
+          banner.classList.remove("visible");
+        }
+      }
+
+      function renderRetTable(clients) {
+        const tbody = document.getElementById("le-ret-tbody");
+        const empty = document.getElementById("le-ret-empty");
+        if (!tbody) return;
+        tbody.innerHTML = "";
+        const rows = Array.isArray(clients) ? clients : [];
+        if (!rows.length) {
+          if (empty) empty.style.display = "";
+          return;
+        }
+        if (empty) empty.style.display = "none";
+        rows.forEach((c) => {
+          const overdue = Number(c.days_overdue) || 0;
+          const overdueCls = overdue > 0 ? "red" : "green";
+          const overdueLabel = overdue > 0 ? overdue + "d" : "OK";
+          const tr = document.createElement("tr");
+          tr.innerHTML =
+            `<td class="le-truncate" title="${escapeHtml(c.brand_name || "")}">${escapeHtml(c.brand_name || "—")}</td>` +
+            `<td class="le-truncate" title="${escapeHtml(c.email || "")}">${escapeHtml(c.email || "—")}</td>` +
+            `<td class="le-region">${escapeHtml(c.region || "—")}</td>` +
+            `<td class="le-truncate" title="${escapeHtml(c.last_work_done || "")}">${escapeHtml(c.last_work_done || "—")}</td>` +
+            `<td>${escapeHtml(retFmtDate(c.last_contact_date))}</td>` +
+            `<td>${escapeHtml(retFmtDate(c.next_followup_date))}</td>` +
+            `<td class="le-cell-center"><span class="le-badge le-badge-status ${overdueCls}">${escapeHtml(overdueLabel)}</span></td>` +
+            `<td class="le-truncate" title="${escapeHtml(c.upsell_suggestion || "")}">${escapeHtml(c.upsell_suggestion || "—")}</td>` +
+            `<td><div class="le-actions">` +
+            `<button class="le-btn-compact" type="button" data-ret-touch="${c.id}">Touchpoint</button>` +
+            `<button class="le-btn-compact" type="button" data-ret-follow="${c.id}">Follow-up</button>` +
+            `<button class="le-btn-compact" type="button" data-ret-history="${c.id}">History</button>` +
+            `<button class="le-btn-compact" type="button" data-ret-churn="${c.id}">Churn</button>` +
+            `</div></td>`;
+          tbody.appendChild(tr);
+        });
+      }
+
+      async function refreshRetention(doSync) {
+        const ret = retentionApi();
+        if (!ret) return;
+        try {
+          if (doSync && ret.sync) await ret.sync();
+          const status =
+            (document.getElementById("le-ret-filter-status") || {}).value || "";
+          const result = await ret.getAll(status ? { status } : {});
+          renderRetTable((result && result.clients) || []);
+          await renderRetStats();
+          await renderRetDueBanner();
+        } catch (err) {
+          console.error("Retention refresh failed", err);
+        }
+      }
+
+      window.__leRefreshRetention = refreshRetention;
+
+      async function openRetHistory(clientId) {
+        const ret = retentionApi();
+        if (!ret || !ret.getDetail) {
+          alert("Retention bridge unavailable. Restart the app.");
+          return;
+        }
+        const result = await ret.getDetail(clientId);
+        const client = result && result.client;
+        if (!client) {
+          alert("Client not found.");
+          return;
+        }
+        const tps = client.touchpoints || [];
+        const tpHtml = tps.length
+          ? `<ul class="le-crm-timeline">${tps
+              .map(
+                (t) =>
+                  `<li><span class="le-crm-ico">•</span><div><strong>${escapeHtml(
+                    String(t.touchpoint_type || "").replace(/_/g, " ")
+                  )}</strong><br>${escapeHtml(t.notes || "—")}<br><time>${escapeHtml(
+                    crmFmtDate(t.created_at)
+                  )}</time></div></li>`
+              )
+              .join("")}</ul>`
+          : `<p class="card-caption">No touchpoints yet.</p>`;
+
+        const typeOpts = RET_TOUCH_TYPES.map(
+          (t) =>
+            `<option value="${t}">${t.replace(/_/g, " ")}</option>`
+        ).join("");
+
+        const body =
+          `<div class="le-crm-section"><h3>Last work done</h3>` +
+          `<p>${escapeHtml(client.last_work_done || "—")}</p>` +
+          `<div class="le-ret-upsell">Upsell: ${escapeHtml(
+            client.upsell_suggestion || "Full store audit"
+          )}</div></div>` +
+          `<div class="le-crm-section"><h3>Touchpoint history</h3>${tpHtml}</div>` +
+          `<div class="le-crm-section"><h3>Log touchpoint</h3>` +
+          `<div class="le-crm-add-row">` +
+          `<select class="select" id="le-ret-modal-type">${typeOpts}</select>` +
+          `<textarea class="input" id="le-ret-modal-notes" rows="2" placeholder="Notes…"></textarea>` +
+          `<div class="btn-row"><button class="btn-primary" type="button" id="le-ret-modal-save">Log Touchpoint →</button></div>` +
+          `</div></div>` +
+          `<div class="le-crm-section"><h3>Update last work</h3>` +
+          `<div class="le-crm-add-row">` +
+          `<input class="input" id="le-ret-modal-work" type="text" placeholder="e.g. PageSpeed optimization" value="${escapeHtml(
+            client.last_work_done || ""
+          )}" />` +
+          `<div class="btn-row"><button class="btn-outline" type="button" id="le-ret-modal-work-save">Save Work →</button></div>` +
+          `</div></div>`;
+
+        document.getElementById("le-ret-modal-title").textContent =
+          client.brand_name || "Client";
+        document.getElementById("le-ret-modal-sub").textContent =
+          (client.email || "—") + " · #" + client.id;
+        document.getElementById("le-ret-modal-body").innerHTML = body;
+        document.getElementById("le-ret-modal").classList.add("open");
+        document.getElementById("le-ret-modal").setAttribute("aria-hidden", "false");
+        document.getElementById("le-ret-modal-backdrop").classList.add("open");
+
+        document.getElementById("le-ret-modal-save").addEventListener("click", async () => {
+          const type = document.getElementById("le-ret-modal-type").value;
+          const notes = document.getElementById("le-ret-modal-notes").value.trim();
+          await ret.logTouchpoint(client.id, type, notes);
+          await openRetHistory(client.id);
+          await refreshRetention(false);
+        });
+
+        document
+          .getElementById("le-ret-modal-work-save")
+          .addEventListener("click", async () => {
+            const text = document.getElementById("le-ret-modal-work").value.trim();
+            if (!text || !ret.setWork) return;
+            await ret.setWork(client.id, text);
+            await openRetHistory(client.id);
+            await refreshRetention(false);
+          });
+      }
+
+      document.getElementById("le-ret-modal-close").addEventListener("click", closeRetModal);
+      document
+        .getElementById("le-ret-modal-backdrop")
+        .addEventListener("click", closeRetModal);
+
+      document.getElementById("le-ret-tbody").addEventListener("click", async (e) => {
+        const t = e.target;
+        if (!t || !t.getAttribute) return;
+        const ret = retentionApi();
+        if (!ret) {
+          alert("Retention bridge unavailable. Restart the app.");
+          return;
+        }
+        if (t.hasAttribute("data-ret-history")) {
+          await openRetHistory(parseInt(t.getAttribute("data-ret-history"), 10));
+          return;
+        }
+        if (t.hasAttribute("data-ret-touch")) {
+          const id = parseInt(t.getAttribute("data-ret-touch"), 10);
+          const type = prompt(
+            "Touchpoint type (" + RET_TOUCH_TYPES.join(", ") + "):",
+            "check_in"
+          );
+          if (!type) return;
+          const notes = prompt("Notes:", "") || "";
+          await ret.logTouchpoint(id, type.trim(), notes);
+          await refreshRetention(false);
+          return;
+        }
+        if (t.hasAttribute("data-ret-follow")) {
+          const id = parseInt(t.getAttribute("data-ret-follow"), 10);
+          const date = prompt("Next follow-up date (YYYY-MM-DD):", "");
+          if (!date) return;
+          const notes = prompt("Notes (optional):", "") || "";
+          await ret.setFollowup(id, date.trim(), notes);
+          await refreshRetention(false);
+          return;
+        }
+        if (t.hasAttribute("data-ret-churn")) {
+          const id = parseInt(t.getAttribute("data-ret-churn"), 10);
+          if (!confirm("Mark this client as churned?")) return;
+          await ret.markChurned(id);
+          await refreshRetention(false);
+        }
+      });
+
+      document.getElementById("le-ret-sync").addEventListener("click", () =>
+        refreshRetention(true)
+      );
+      document.getElementById("le-ret-refresh").addEventListener("click", () =>
+        refreshRetention(false)
+      );
+      document.getElementById("le-ret-filter-status").addEventListener("change", () =>
+        refreshRetention(false)
+      );
+      document.getElementById("le-ret-due-view").addEventListener("click", async () => {
+        const ret = retentionApi();
+        if (!ret) return;
+        const result = await ret.getDue();
+        const due = (result && result.clients) || [];
+        if (!due.length) {
+          alert("No clients due.");
+          return;
+        }
+        await openRetHistory(due[0].id);
+      });
+
+      document.getElementById("le-retention-next").addEventListener("click", () => {
+        leMarkDone("retention");
+        leUnlockStep("inbound");
+        leShowStep("inbound");
+      });
+
+      document.querySelectorAll(".le-tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (btn.dataset.leStep === "retention" && !btn.disabled) {
+            refreshRetention(true);
+          }
+        });
+      });
+
+      window.__leOpenRetention = function openRetentionFromNav() {
+        leUnlockStep("retention");
+        leShowStep("retention");
+        refreshRetention(true);
+      };
+
+      if (window.__leOpenRetentionPending) {
+        window.__leOpenRetentionPending = false;
+        window.__leOpenRetention();
       }
     }
 

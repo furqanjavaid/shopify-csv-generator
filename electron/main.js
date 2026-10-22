@@ -87,6 +87,7 @@ const jobs = {
   "proposal-generator": { proc: null, stopped: false, meta: {}, looping: false },
   outreach: { proc: null, stopped: false, meta: {} },
   crm: { proc: null, stopped: false, meta: {}, syncTimer: null },
+  retention: { proc: null, stopped: false, meta: {}, dueTimer: null },
   documents: { proc: null, stopped: false, meta: {} },
 };
 
@@ -2090,6 +2091,234 @@ function registerIpc() {
     if (job) job.stopped = true;
     killJob("crm");
   });
+
+  // ── Lead Engine: Retention Monitor
+  function retentionScriptPath() {
+    return path.join(
+      PROJECT_ROOT,
+      "sentivo_extractor",
+      "cli",
+      "lead_engine",
+      "retention_cli.py"
+    );
+  }
+
+  function spawnRetentionArgs(args) {
+    return new Promise((resolve, reject) => {
+      const scriptPath = retentionScriptPath();
+      if (!fs.existsSync(scriptPath)) {
+        reject(new Error(`retention_cli.py not found: ${scriptPath}`));
+        return;
+      }
+      ensurePython();
+      const env = { ...process.env };
+      env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+      env.PYTHONUTF8 = "1";
+
+      sendToRenderer(
+        "retention-log",
+        `[INFO] CMD: ${PYTHON_EXE} ${scriptPath} ${args.join(" ")}`
+      );
+
+      const proc = spawn(PYTHON_EXE, [scriptPath, ...args], {
+        cwd: PROJECT_ROOT,
+        env,
+        windowsHide: true,
+      });
+
+      let resultPayload = null;
+      const emitLines = (stream) => {
+        const rl = readline.createInterface({
+          input: stream,
+          crlfDelay: Infinity,
+        });
+        rl.on("line", (line) => {
+          const text = String(line);
+          if (text.startsWith("<<<RETENTION_RESULT>>>")) {
+            try {
+              resultPayload = JSON.parse(
+                text.slice("<<<RETENTION_RESULT>>>".length)
+              );
+              sendToRenderer("retention-result", resultPayload);
+            } catch (_err) {
+              /* ignore */
+            }
+            return;
+          }
+          sendToRenderer("retention-log", text);
+        });
+      };
+      if (proc.stdout) emitLines(proc.stdout);
+      if (proc.stderr) emitLines(proc.stderr);
+
+      proc.on("error", (err) => {
+        sendToRenderer(
+          "retention-log",
+          `[ERROR] Failed to start Python: ${err.message}`
+        );
+        reject(err);
+      });
+
+      proc.on("close", (code) => {
+        if (code && code !== 0 && !resultPayload) {
+          reject(new Error(`Retention process exited with code ${code}`));
+          return;
+        }
+        resolve(resultPayload || { ok: true, code });
+      });
+    });
+  }
+
+  function ensureRetentionDueInterval() {
+    const job = jobs.retention;
+    if (!job || job.dueTimer) return;
+    // Daily check while app is running
+    job.dueTimer = setInterval(() => {
+      spawnRetentionArgs(["due"]).catch((err) => {
+        sendToRenderer(
+          "retention-log",
+          `[WARNING] Daily retention check failed: ${
+            err && err.message ? err.message : err
+          }`
+        );
+      });
+    }, 24 * 60 * 60 * 1000);
+  }
+
+  ipcMain.handle("retention:sync", async () => {
+    const result = await spawnRetentionArgs(["sync"]);
+    ensureRetentionDueInterval();
+    return result;
+  });
+
+  ipcMain.handle("retention:getAll", async (_event, filters = {}) => {
+    const args = ["list"];
+    if (filters.status) args.push("--status", String(filters.status));
+    return spawnRetentionArgs(args);
+  });
+
+  ipcMain.handle("retention:getDue", async () => spawnRetentionArgs(["due"]));
+
+  ipcMain.handle("retention:logTouchpoint", async (_event, payload = {}) => {
+    const id = Number(payload.id);
+    const type = String(payload.type || payload.touchpoint_type || "").trim();
+    const notes = String(payload.notes || "").trim();
+    if (!id || !type) throw new Error("Client id and touchpoint type are required.");
+    return spawnRetentionArgs([
+      "touchpoint",
+      "--id",
+      String(id),
+      "--type",
+      type,
+      "--notes",
+      notes,
+    ]);
+  });
+
+  ipcMain.handle("retention:setFollowup", async (_event, payload = {}) => {
+    const id = Number(payload.id);
+    const date = String(payload.date || "").trim();
+    const notes = String(payload.notes || "").trim();
+    if (!id || !date) throw new Error("Client id and date are required.");
+    return spawnRetentionArgs([
+      "followup",
+      "--id",
+      String(id),
+      "--date",
+      date,
+      "--notes",
+      notes,
+    ]);
+  });
+
+  ipcMain.handle("retention:getUpsellSuggestion", async (_event, payload = {}) => {
+    const id = Number(payload.id || payload);
+    if (!id) throw new Error("Client id is required.");
+    return spawnRetentionArgs(["suggest", "--id", String(id)]);
+  });
+
+  ipcMain.handle("retention:getStats", async () =>
+    spawnRetentionArgs(["stats"])
+  );
+
+  ipcMain.handle("retention:markChurned", async (_event, payload = {}) => {
+    const id = Number(payload.id || payload);
+    if (!id) throw new Error("Client id is required.");
+    return spawnRetentionArgs(["churn", "--id", String(id)]);
+  });
+
+  ipcMain.handle("retention:getDetail", async (_event, payload = {}) => {
+    const id = Number(payload.id || payload);
+    if (!id) throw new Error("Client id is required.");
+    return spawnRetentionArgs(["detail", "--id", String(id)]);
+  });
+
+  ipcMain.handle("retention:setWork", async (_event, payload = {}) => {
+    const id = Number(payload.id);
+    const text = String(payload.text || "").trim();
+    if (!id || !text) throw new Error("Client id and work text are required.");
+    return spawnRetentionArgs(["work", "--id", String(id), "--text", text]);
+  });
+
+  ipcMain.handle("retention:start-scheduler", async () => {
+    const scriptPath = retentionScriptPath();
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`retention_cli.py not found: ${scriptPath}`);
+    }
+    ensurePython();
+    const job = jobs.retention;
+    if (!job) throw new Error("Unknown job: retention");
+    if (job.proc) throw new Error("Retention scheduler is already running.");
+
+    const env = { ...process.env };
+    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+    env.PYTHONUTF8 = "1";
+    job.stopped = false;
+
+    const proc = spawn(PYTHON_EXE, [scriptPath, "start"], {
+      cwd: PROJECT_ROOT,
+      env,
+      windowsHide: true,
+    });
+    job.proc = proc;
+
+    const emitLines = (stream) => {
+      const rl = readline.createInterface({
+        input: stream,
+        crlfDelay: Infinity,
+      });
+      rl.on("line", (line) => sendToRenderer("retention-log", String(line)));
+    };
+    if (proc.stdout) emitLines(proc.stdout);
+    if (proc.stderr) emitLines(proc.stderr);
+
+    proc.on("error", (err) => {
+      job.proc = null;
+      sendToRenderer(
+        "retention-log",
+        `[ERROR] Retention scheduler failed: ${err.message}`
+      );
+    });
+    proc.on("close", () => {
+      job.proc = null;
+      job.stopped = false;
+    });
+
+    ensureRetentionDueInterval();
+    // Run due check once at startup
+    spawnRetentionArgs(["due"]).catch(() => {});
+    return { ok: true, pid: proc.pid };
+  });
+
+  // Kick off daily due-check interval when main process is ready enough
+  try {
+    ensureRetentionDueInterval();
+    setTimeout(() => {
+      spawnRetentionArgs(["due"]).catch(() => {});
+    }, 8000);
+  } catch (_err) {
+    /* ignore */
+  }
 
   // ── Documents (letterhead / experience letter / stamp)
   function spawnDocumentsJob(scriptRelParts, config) {

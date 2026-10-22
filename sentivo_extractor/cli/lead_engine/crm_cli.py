@@ -599,6 +599,18 @@ def update_status(lead_id: int, new_status: str) -> bool:
         )
         conn.commit()
     log(f"[INFO] update_status id={lead_id} {new_status}")
+    if new_status == "won":
+        try:
+            import importlib.util
+
+            ret_path = Path(__file__).with_name("retention_cli.py")
+            spec = importlib.util.spec_from_file_location("retention_cli", ret_path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                mod.add_won_lead(lead_id)
+        except Exception as e:
+            log(f"[WARNING] Retention auto-import failed for lead {lead_id}: {e}")
     return True
 
 
