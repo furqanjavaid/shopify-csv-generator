@@ -2095,6 +2095,9 @@ function registerIpc() {
 
   ipcMain.handle("outreach:status", async () => spawnOutreachArgs(["status"]));
 
+  // Alias used by Outreach queue table — same payload as status (includes email_N_sent)
+  ipcMain.handle("outreach:getAll", async () => spawnOutreachArgs(["status"]));
+
   ipcMain.handle("outreach:process", async () => spawnOutreachArgs(["process"]));
 
   /**

@@ -410,6 +410,23 @@ def process_queue():
     return {"sent": sent_count, "failed": fail_count}
 
 
+def _email_ui_state(sent: int, scheduled, retries: int, now: datetime | None = None) -> str:
+    """Map DB flags → UI status: sent / failed / pending."""
+    if int(sent or 0):
+        return "sent"
+    if int(retries or 0) >= MAX_RETRIES:
+        return "failed"
+    now = now or datetime.now()
+    try:
+        due = datetime.strptime(str(scheduled or ""), "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return "pending"
+    # Past due and not sent → show failed in queue table
+    if due <= now:
+        return "failed"
+    return "pending"
+
+
 def get_queue_status():
     """Return all leads with email send status for UI."""
     init_db()
@@ -418,38 +435,38 @@ def get_queue_status():
             "SELECT * FROM outreach_queue ORDER BY id DESC"
         ).fetchall()
 
+    now = datetime.now()
     out = []
     for row in rows:
         emails = []
+        lead = {
+            "id": row["id"],
+            "brand_name": row["brand_name"],
+            "recipient_email": row["recipient_email"],
+            "proposal_pdf_path": row["proposal_pdf_path"],
+            "region": row["region"],
+            "status": row["status"],
+            "created_at": row["created_at"],
+        }
         for n in range(1, 6):
             sent = int(row[f"email_{n}_sent"] or 0)
             retries = int(row[f"email_{n}_retries"] or 0)
-            if sent:
-                state = "sent"
-            elif retries >= MAX_RETRIES:
-                state = "failed"
-            else:
-                state = "pending"
+            scheduled = row[f"email_{n}_date"]
+            state = _email_ui_state(sent, scheduled, retries, now)
+            lead[f"email_{n}_sent"] = sent
+            lead[f"email_{n}_date"] = scheduled
+            lead[f"email_{n}_retries"] = retries
             emails.append(
                 {
                     "n": n,
                     "status": state,
-                    "scheduled": row[f"email_{n}_date"],
+                    "sent": sent,
+                    "scheduled": scheduled,
                     "retries": retries,
                 }
             )
-        out.append(
-            {
-                "id": row["id"],
-                "brand_name": row["brand_name"],
-                "recipient_email": row["recipient_email"],
-                "proposal_pdf_path": row["proposal_pdf_path"],
-                "region": row["region"],
-                "status": row["status"],
-                "created_at": row["created_at"],
-                "emails": emails,
-            }
-        )
+        lead["emails"] = emails
+        out.append(lead)
     return out
 
 

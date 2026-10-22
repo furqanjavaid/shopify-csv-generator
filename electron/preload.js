@@ -141,6 +141,7 @@ contextBridge.exposeInMainWorld("sentivo", {
   onProposalDone: (cb) => subscribe("proposal-done", cb),
   outreachAdd: (config) => ipcRenderer.invoke("outreach:add", config),
   outreachStatus: () => ipcRenderer.invoke("outreach:status"),
+  outreachGetAll: () => ipcRenderer.invoke("outreach:getAll"),
   checkLeadEngineUnlocks: (config) =>
     ipcRenderer.invoke("lead-engine:check-unlocks", config || {}),
   getMasterFolder: () => ipcRenderer.invoke("config:getMasterFolder"),

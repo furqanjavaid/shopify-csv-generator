@@ -4975,6 +4975,50 @@
       const leOutreachRefresh = document.getElementById("le-outreach-refresh");
       let leOutreachLeads = [];
 
+      function leParseOutreachDate(value) {
+        if (!value) return null;
+        const s = String(value).trim().replace(" ", "T");
+        const d = new Date(s);
+        return Number.isNaN(d.getTime()) ? null : d;
+      }
+
+      /** Prefer DB email_N_sent / email_N_date; fall back to emails[].status */
+      function leOutreachEmailState(row, n) {
+        const emails = row.emails || [];
+        const e =
+          emails.find((x) => Number(x.n) === n || String(x.n) === String(n)) ||
+          null;
+        const sentRaw =
+          row[`email_${n}_sent`] != null
+            ? row[`email_${n}_sent`]
+            : e && e.sent != null
+              ? e.sent
+              : e && e.status === "sent"
+                ? 1
+                : 0;
+        const sent = Number(sentRaw) === 1 || sentRaw === true || sentRaw === "1";
+        if (sent) return "sent";
+
+        const retries = Number(
+          row[`email_${n}_retries`] != null
+            ? row[`email_${n}_retries`]
+            : e && e.retries != null
+              ? e.retries
+              : 0
+        );
+        if (retries >= 3) return "failed";
+
+        const scheduled =
+          row[`email_${n}_date`] || (e && (e.scheduled || e.date)) || "";
+        const due = leParseOutreachDate(scheduled);
+        if (due && due.getTime() <= Date.now()) return "failed";
+
+        if (e && (e.status === "failed" || e.status === "sent" || e.status === "pending")) {
+          return e.status;
+        }
+        return "pending";
+      }
+
       function leEmailStatusIcon(status) {
         if (status === "sent") return "✅";
         if (status === "failed") return "❌";
@@ -4998,16 +5042,24 @@
         let sentTotal = 0;
         let failTotal = 0;
         leOutreachLeads.forEach((row) => {
-          const emails = row.emails || [];
-          emails.forEach((e) => {
-            if (e.status === "sent") sentTotal += 1;
-            if (e.status === "failed") failTotal += 1;
+          const states = [1, 2, 3, 4, 5].map((n) => leOutreachEmailState(row, n));
+          states.forEach((st) => {
+            if (st === "sent") sentTotal += 1;
+            if (st === "failed") failTotal += 1;
           });
           const cells = [1, 2, 3, 4, 5]
             .map((n) => {
-              const e = emails.find((x) => x.n === n) || { status: "pending" };
-              const tip = e.scheduled ? ` title="${escapeHtml(String(e.scheduled))}"` : "";
-              return `<td class="le-cell-center"${tip}>${leEmailStatusIcon(e.status)}</td>`;
+              const st = states[n - 1];
+              const tipRaw =
+                row[`email_${n}_date`] ||
+                ((row.emails || []).find(
+                  (x) => Number(x.n) === n || String(x.n) === String(n)
+                ) || {}).scheduled ||
+                "";
+              const tip = tipRaw
+                ? ` title="${escapeHtml(String(tipRaw))}"`
+                : "";
+              return `<td class="le-cell-center"${tip}>${leEmailStatusIcon(st)}</td>`;
             })
             .join("");
           const paused = String(row.status || "") === "paused";
@@ -5032,10 +5084,16 @@
 
       async function refreshOutreachQueue() {
         const bridge = api();
-        if (!bridge || !bridge.outreachStatus) return;
+        if (!bridge) return;
+        const fetchQueue =
+          bridge.outreachGetAll || bridge.outreachStatus;
+        if (!fetchQueue) return;
         try {
-          const result = await bridge.outreachStatus();
-          const leads = (result && result.leads) || [];
+          const result = await fetchQueue();
+          const leads =
+            (result && result.leads) ||
+            (result && result.queue) ||
+            (Array.isArray(result) ? result : []);
           renderOutreachQueue(leads);
         } catch (err) {
           appendLog(
