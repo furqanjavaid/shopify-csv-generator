@@ -1,0 +1,293 @@
+<header>
+  <h1 class="page-title">Documents</h1>
+  <p class="page-subtitle">Letterhead, experience letters, and stamp tools for Sentivo Limited</p>
+</header>
+
+<style>
+  .doc-tabs {
+    display: flex;
+    gap: 8px;
+    margin-top: 18px;
+    flex-wrap: wrap;
+  }
+  .doc-tab {
+    border: 1px solid var(--border, #e8e4df);
+    background: #fff;
+    color: var(--text-secondary, #666);
+    border-radius: 999px;
+    padding: 8px 14px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .doc-tab:hover { border-color: var(--button, #8B1A2E); color: var(--button, #8B1A2E); }
+  .doc-tab.active {
+    background: var(--button, #8B1A2E);
+    border-color: var(--button, #8B1A2E);
+    color: #fff;
+  }
+  .doc-panel { display: none; }
+  .doc-panel.active { display: block; }
+  .doc-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--border, #e8e4df);
+    border-radius: 8px;
+    background: #FBF8F4;
+  }
+  .doc-toggle-row label { margin: 0; font-size: 13px; font-weight: 600; color: var(--heading, #0D1B2A); }
+  .doc-drop {
+    margin-top: 14px;
+    border: 2px dashed var(--border, #e8e4df);
+    border-radius: 12px;
+    padding: 28px 16px;
+    text-align: center;
+    color: var(--text-secondary, #666);
+    background: #FBF8F4;
+    cursor: pointer;
+  }
+  .doc-drop.dragover {
+    border-color: var(--button, #8B1A2E);
+    background: rgba(139, 26, 46, 0.06);
+  }
+  .doc-size-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+  }
+  .doc-size-btn {
+    border: 1px solid var(--border, #e8e4df);
+    background: #fff;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .doc-size-btn.active {
+    background: var(--button, #8B1A2E);
+    border-color: var(--button, #8B1A2E);
+    color: #fff;
+  }
+  .doc-error {
+    margin-top: 8px;
+    font-size: 12px;
+    color: #C62828;
+    display: none;
+  }
+  .doc-error.show { display: block; }
+  .doc-log {
+    margin-top: 12px;
+    max-height: 140px;
+    overflow: auto;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11px;
+    background: #0D1B2A;
+    color: #E5E7EB;
+    border-radius: 8px;
+    padding: 10px 12px;
+    white-space: pre-wrap;
+  }
+  .doc-preview {
+    margin-top: 14px;
+    min-height: 120px;
+    border: 1px solid var(--border, #e8e4df);
+    border-radius: 10px;
+    background: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-secondary, #666);
+    font-size: 13px;
+    overflow: hidden;
+  }
+  .doc-preview img {
+    max-width: 100%;
+    max-height: 280px;
+    object-fit: contain;
+  }
+  .doc-result {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid #c8e6c9;
+    background: #E8F5E9;
+    display: none;
+  }
+  .doc-result.show { display: block; }
+  .doc-result strong { color: #1B5E20; }
+  .doc-hidden { display: none !important; }
+</style>
+
+<div class="doc-tabs" role="tablist">
+  <button class="doc-tab active" type="button" data-doc-tab="letterhead">Letterhead</button>
+  <button class="doc-tab" type="button" data-doc-tab="experience">Experience Letter</button>
+  <button class="doc-tab" type="button" data-doc-tab="stamp">Stamp Tool</button>
+</div>
+
+<!-- TAB: Letterhead -->
+<section class="doc-panel active" id="doc-panel-letterhead">
+  <section class="card">
+    <h2 class="card-title">Blank Letterhead</h2>
+    <p class="card-caption">Download Sentivo branded letterhead as a PDF.</p>
+    <div class="btn-row" style="margin-top:14px;">
+      <button class="btn-primary" type="button" id="doc-lh-blank">Download Blank Letterhead →</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2 class="card-title">Letterhead with Content</h2>
+    <p class="card-caption">Optionally add body text before generating the PDF.</p>
+    <label class="field-label" for="doc-lh-content">Add content to letterhead (optional)</label>
+    <textarea class="textarea" id="doc-lh-content" placeholder="Type your letter content here..."></textarea>
+    <label class="field-label" for="doc-lh-output">Output Folder</label>
+    <div class="row">
+      <input class="input" id="doc-lh-output" type="text" placeholder="Select output folder…" />
+      <button class="btn-outline fixed" type="button" id="doc-lh-browse">Browse</button>
+    </div>
+    <div class="btn-row" style="margin-top:14px;">
+      <button class="btn-primary" type="button" id="doc-lh-content-btn">Download with Content →</button>
+    </div>
+    <div class="doc-error" id="doc-lh-error"></div>
+    <div class="doc-result" id="doc-lh-result">
+      <strong>PDF ready:</strong> <span id="doc-lh-path"></span>
+      <div class="btn-row" style="margin-top:10px;">
+        <button class="btn-outline" type="button" id="doc-lh-open">Open PDF →</button>
+      </div>
+    </div>
+  </section>
+</section>
+
+<!-- TAB: Experience Letter -->
+<section class="doc-panel" id="doc-panel-experience">
+  <section class="card">
+    <h2 class="card-title">Experience Letter</h2>
+    <p class="card-caption">Generate a professional experience / service letter on Sentivo letterhead.</p>
+
+    <label class="field-label" for="doc-ex-name">Client Full Name *</label>
+    <input class="input" id="doc-ex-name" type="text" placeholder="John Smith" />
+
+    <div class="doc-toggle-row">
+      <label for="doc-ex-father-toggle">Include Father Name</label>
+      <input type="checkbox" id="doc-ex-father-toggle" />
+    </div>
+    <div id="doc-ex-father-wrap" class="doc-hidden">
+      <label class="field-label" for="doc-ex-father">Father Name</label>
+      <input class="input" id="doc-ex-father" type="text" placeholder="Optional" />
+    </div>
+
+    <div class="doc-toggle-row">
+      <label for="doc-ex-cnic-toggle">Include CNIC Number</label>
+      <input type="checkbox" id="doc-ex-cnic-toggle" />
+    </div>
+    <div id="doc-ex-cnic-wrap" class="doc-hidden">
+      <label class="field-label" for="doc-ex-cnic">CNIC Number</label>
+      <input class="input" id="doc-ex-cnic" type="text" placeholder="XXXXX-XXXXXXX-X" />
+    </div>
+
+    <label class="field-label" for="doc-ex-position">Position / Role</label>
+    <input class="input" id="doc-ex-position" type="text" placeholder="Shopify Developer" />
+
+    <label class="field-label" for="doc-ex-services">Services Provided</label>
+    <textarea class="textarea" id="doc-ex-services" placeholder="Shopify theme development, speed optimization"></textarea>
+
+    <div class="grid-2">
+      <div>
+        <label class="field-label" for="doc-ex-duration">Duration</label>
+        <input class="input" id="doc-ex-duration" type="text" placeholder="January 2026 – June 2026" />
+      </div>
+      <div>
+        <label class="field-label" for="doc-ex-date">Letter Date</label>
+        <input class="input" id="doc-ex-date" type="date" />
+      </div>
+    </div>
+
+    <div class="doc-toggle-row">
+      <label for="doc-ex-stamp">Include Stamp</label>
+      <input type="checkbox" id="doc-ex-stamp" checked />
+    </div>
+    <div class="doc-toggle-row">
+      <label for="doc-ex-watermark">Include Watermark</label>
+      <input type="checkbox" id="doc-ex-watermark" checked />
+    </div>
+
+    <label class="field-label" for="doc-ex-output">Output Folder</label>
+    <div class="row">
+      <input class="input" id="doc-ex-output" type="text" placeholder="Select output folder…" />
+      <button class="btn-outline fixed" type="button" id="doc-ex-browse">Browse</button>
+    </div>
+
+    <div class="btn-row" style="margin-top:14px;">
+      <button class="btn-primary" type="button" id="doc-ex-generate">Generate Experience Letter →</button>
+    </div>
+    <div class="doc-error" id="doc-ex-error"></div>
+    <div class="doc-result" id="doc-ex-result">
+      <strong>PDF ready:</strong> <span id="doc-ex-path"></span>
+      <div class="btn-row" style="margin-top:10px;">
+        <button class="btn-outline" type="button" id="doc-ex-open">Open PDF →</button>
+      </div>
+    </div>
+  </section>
+</section>
+
+<!-- TAB: Stamp Tool -->
+<section class="doc-panel" id="doc-panel-stamp">
+  <section class="card">
+    <h2 class="card-title">Stamp Tool</h2>
+    <p class="card-caption">Apply the Sentivo circular stamp to a PDF or image.</p>
+
+    <div class="doc-drop" id="doc-stamp-drop">
+      Drop a PDF or image here, or click to browse
+      <div style="margin-top:8px;font-size:12px;" id="doc-stamp-file-label">No file selected</div>
+    </div>
+    <input type="file" id="doc-stamp-file" accept=".pdf,.png,.jpg,.jpeg,.webp" class="doc-hidden" />
+
+    <label class="field-label" for="doc-stamp-position">Stamp position</label>
+    <select class="select" id="doc-stamp-position">
+      <option value="bottom-right">Bottom Right</option>
+      <option value="bottom-left">Bottom Left</option>
+      <option value="bottom-center">Bottom Center</option>
+      <option value="top-right">Top Right</option>
+    </select>
+
+    <label class="field-label">Stamp size</label>
+    <div class="doc-size-row">
+      <button class="doc-size-btn" type="button" data-size="small">Small</button>
+      <button class="doc-size-btn active" type="button" data-size="medium">Medium</button>
+      <button class="doc-size-btn" type="button" data-size="large">Large</button>
+    </div>
+
+    <label class="field-label" for="doc-stamp-opacity">Opacity (<span id="doc-stamp-opacity-val">85</span>%)</label>
+    <input class="input" id="doc-stamp-opacity" type="range" min="50" max="100" value="85" />
+
+    <label class="field-label" for="doc-stamp-output">Output Folder</label>
+    <div class="row">
+      <input class="input" id="doc-stamp-output" type="text" placeholder="Select output folder…" />
+      <button class="btn-outline fixed" type="button" id="doc-stamp-browse">Browse</button>
+    </div>
+
+    <div class="doc-preview" id="doc-stamp-preview">Preview appears after you select a file</div>
+
+    <div class="btn-row" style="margin-top:14px;">
+      <button class="btn-primary" type="button" id="doc-stamp-apply">Apply Stamp &amp; Download →</button>
+    </div>
+    <div class="doc-error" id="doc-stamp-error"></div>
+    <div class="doc-result" id="doc-stamp-result">
+      <strong>File ready:</strong> <span id="doc-stamp-path"></span>
+      <div class="btn-row" style="margin-top:10px;">
+        <button class="btn-outline" type="button" id="doc-stamp-open">Open File →</button>
+      </div>
+    </div>
+  </section>
+</section>
+
+<section class="card">
+  <h2 class="card-title">Activity Log</h2>
+  <div class="doc-log" id="doc-log">Ready.</div>
+</section>

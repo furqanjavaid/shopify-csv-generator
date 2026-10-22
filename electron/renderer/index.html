@@ -855,6 +855,14 @@
         </div>
 
         <div class="nav-group">
+          <div class="nav-group-label">Lead Engine</div>
+          <button class="nav-item" type="button" data-page="leads">
+            <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>
+            Lead Engine
+          </button>
+        </div>
+
+        <div class="nav-group">
           <div class="nav-group-label">Shopify Store</div>
           <button class="nav-item" type="button" data-page="audit">
             <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
@@ -875,6 +883,10 @@
           <button class="nav-item" type="button" data-page="expenses">
             <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M11.8 10.9c-2.27-.59-3-1.2-3-2.15 0-1.09 1.01-1.85 2.7-1.85 1.78 0 2.44.85 2.5 2.1h2.21c-.07-1.72-1.12-3.3-3.21-3.81V3h-3v2.16c-1.94.42-3.5 1.68-3.5 3.61 0 2.31 1.91 3.46 4.7 4.13 2.5.6 3 1.48 3 2.41 0 .69-.49 1.79-2.7 1.79-2.06 0-2.87-.92-2.98-2.1h-2.2c.12 2.19 1.76 3.42 3.68 3.83V21h3v-2.15c1.95-.37 3.5-1.5 3.5-3.55 0-2.84-2.43-3.81-4.7-4.4z"/></svg>
             Expense Tracker
+          </button>
+          <button class="nav-item" type="button" data-page="documents">
+            <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>
+            Documents
           </button>
         </div>
 
@@ -1132,7 +1144,7 @@
             </section>
           </div>
 
-          <aside>
+          <aside style="position: sticky; top: 20px; align-self: start;">
             <section class="card">
               <h2 class="card-title">Results & Status</h2>
               <p class="card-caption">Summary of the current scrape job.</p>
@@ -1180,11 +1192,17 @@
         </section>
       </section>
 
+      <!-- LEAD ENGINE -->
+      <section id="page-leads" class="page"></section>
+
       <!-- ROBOTS & SITEMAP -->
       <section id="page-robots" class="page"></section>
 
       <!-- EXPENSE TRACKER -->
       <section id="page-expenses" class="page"></section>
+
+      <!-- DOCUMENTS -->
+      <section id="page-documents" class="page"></section>
 
       <!-- IMAGE CONVERTER -->
       <section id="page-converter" class="page">
@@ -3494,6 +3512,253 @@
         }
       });
 
+    function wireDocumentsUi() {
+      const bridge = api();
+      let stampSize = "medium";
+      let stampInputPath = "";
+      let pendingTab = "letterhead";
+
+      const logEl = document.getElementById("doc-log");
+      function docLog(line) {
+        if (!logEl) return;
+        const prev = logEl.textContent === "Ready." ? "" : logEl.textContent + "\n";
+        logEl.textContent = prev + String(line || "");
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+
+      function showDocTab(tab) {
+        document.querySelectorAll(".doc-tab").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.docTab === tab);
+        });
+        document.querySelectorAll(".doc-panel").forEach((panel) => {
+          panel.classList.toggle("active", panel.id === "doc-panel-" + tab);
+        });
+      }
+
+      document.querySelectorAll(".doc-tab").forEach((btn) => {
+        btn.addEventListener("click", () => showDocTab(btn.dataset.docTab));
+      });
+
+      function showError(id, msg) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.textContent = msg || "";
+        el.classList.toggle("show", !!msg);
+      }
+
+      function showResult(prefix, pdfPath) {
+        const box = document.getElementById(prefix + "-result");
+        const pathEl = document.getElementById(prefix + "-path");
+        if (pathEl) pathEl.textContent = pdfPath || "";
+        if (box) box.classList.add("show");
+      }
+
+      document.getElementById("doc-ex-date").value = new Date().toISOString().slice(0, 10);
+
+      document.getElementById("doc-ex-father-toggle").addEventListener("change", (e) => {
+        document.getElementById("doc-ex-father-wrap").classList.toggle("doc-hidden", !e.target.checked);
+      });
+      document.getElementById("doc-ex-cnic-toggle").addEventListener("change", (e) => {
+        document.getElementById("doc-ex-cnic-wrap").classList.toggle("doc-hidden", !e.target.checked);
+      });
+
+      async function browseOut(inputId) {
+        if (!bridge) return;
+        const folder = await bridge.browseFolder();
+        if (folder) document.getElementById(inputId).value = folder;
+      }
+      document.getElementById("doc-lh-browse").addEventListener("click", () => browseOut("doc-lh-output"));
+      document.getElementById("doc-ex-browse").addEventListener("click", () => browseOut("doc-ex-output"));
+      document.getElementById("doc-stamp-browse").addEventListener("click", () => browseOut("doc-stamp-output"));
+
+      async function runLetterhead(withContent) {
+        showError("doc-lh-error", "");
+        if (!bridge || !bridge.generateLetterhead) {
+          showError("doc-lh-error", "Documents bridge not available. Restart the app.");
+          return;
+        }
+        pendingTab = "letterhead";
+        const outputFolder = document.getElementById("doc-lh-output").value.trim();
+        const content = withContent ? document.getElementById("doc-lh-content").value : "";
+        try {
+          docLog("[INFO] Generating letterhead…");
+          await bridge.generateLetterhead({ content, outputFolder });
+        } catch (err) {
+          showError("doc-lh-error", err && err.message ? err.message : String(err));
+        }
+      }
+      document.getElementById("doc-lh-blank").addEventListener("click", () => runLetterhead(false));
+      document.getElementById("doc-lh-content-btn").addEventListener("click", () => runLetterhead(true));
+      document.getElementById("doc-lh-open").addEventListener("click", () => {
+        const p = document.getElementById("doc-lh-path").textContent;
+        if (p && bridge) bridge.openPath(p);
+      });
+
+      document.getElementById("doc-ex-generate").addEventListener("click", async () => {
+        showError("doc-ex-error", "");
+        const clientName = document.getElementById("doc-ex-name").value.trim();
+        if (!clientName) {
+          showError("doc-ex-error", "Client Full Name is required.");
+          return;
+        }
+        if (!bridge || !bridge.generateExperienceLetter) {
+          showError("doc-ex-error", "Documents bridge not available. Restart the app.");
+          return;
+        }
+        pendingTab = "experience";
+        const fatherOn = document.getElementById("doc-ex-father-toggle").checked;
+        const cnicOn = document.getElementById("doc-ex-cnic-toggle").checked;
+        try {
+          docLog("[INFO] Generating experience letter…");
+          await bridge.generateExperienceLetter({
+            clientName,
+            fatherName: fatherOn ? document.getElementById("doc-ex-father").value.trim() : "",
+            cnic: cnicOn ? document.getElementById("doc-ex-cnic").value.trim() : "",
+            position: document.getElementById("doc-ex-position").value.trim(),
+            services: document.getElementById("doc-ex-services").value.trim(),
+            duration: document.getElementById("doc-ex-duration").value.trim(),
+            date: document.getElementById("doc-ex-date").value,
+            includeStamp: document.getElementById("doc-ex-stamp").checked,
+            includeWatermark: document.getElementById("doc-ex-watermark").checked,
+            outputFolder: document.getElementById("doc-ex-output").value.trim(),
+          });
+        } catch (err) {
+          showError("doc-ex-error", err && err.message ? err.message : String(err));
+        }
+      });
+      document.getElementById("doc-ex-open").addEventListener("click", () => {
+        const p = document.getElementById("doc-ex-path").textContent;
+        if (p && bridge) bridge.openPath(p);
+      });
+
+      document.querySelectorAll(".doc-size-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          stampSize = btn.dataset.size;
+          document.querySelectorAll(".doc-size-btn").forEach((b) => {
+            b.classList.toggle("active", b.dataset.size === stampSize);
+          });
+        });
+      });
+
+      const opacityEl = document.getElementById("doc-stamp-opacity");
+      opacityEl.addEventListener("input", () => {
+        document.getElementById("doc-stamp-opacity-val").textContent = opacityEl.value;
+      });
+
+      const drop = document.getElementById("doc-stamp-drop");
+      const fileInput = document.getElementById("doc-stamp-file");
+      drop.addEventListener("click", () => fileInput.click());
+      drop.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        drop.classList.add("dragover");
+      });
+      drop.addEventListener("dragleave", () => drop.classList.remove("dragover"));
+      drop.addEventListener("drop", (e) => {
+        e.preventDefault();
+        drop.classList.remove("dragover");
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (f) setStampFile(f);
+      });
+      fileInput.addEventListener("change", () => {
+        const f = fileInput.files && fileInput.files[0];
+        if (f) setStampFile(f);
+      });
+
+      async function setStampFile(file) {
+        stampInputPath = file.path || "";
+        document.getElementById("doc-stamp-file-label").textContent = file.name || stampInputPath;
+        const preview = document.getElementById("doc-stamp-preview");
+        if (/\.(png|jpe?g|webp)$/i.test(file.name) && file.path) {
+          preview.innerHTML = '<img alt="Preview" src="file:///' + String(file.path).replace(/\\/g, "/") + '" />';
+        } else {
+          preview.textContent = "Selected: " + (file.name || stampInputPath);
+        }
+        if (!stampInputPath && bridge && bridge.browseFile) {
+          const picked = await bridge.browseFile({
+            filters: [{ name: "Documents", extensions: ["pdf", "png", "jpg", "jpeg", "webp"] }],
+          });
+          if (picked) {
+            stampInputPath = picked;
+            document.getElementById("doc-stamp-file-label").textContent = picked;
+            preview.textContent = "Selected: " + picked;
+          }
+        }
+      }
+
+      document.getElementById("doc-stamp-apply").addEventListener("click", async () => {
+        showError("doc-stamp-error", "");
+        if (!stampInputPath) {
+          showError("doc-stamp-error", "Please select a PDF or image file.");
+          return;
+        }
+        if (!bridge || !bridge.applyStamp) {
+          showError("doc-stamp-error", "Documents bridge not available. Restart the app.");
+          return;
+        }
+        pendingTab = "stamp";
+        try {
+          docLog("[INFO] Applying stamp…");
+          await bridge.applyStamp({
+            inputPath: stampInputPath,
+            position: document.getElementById("doc-stamp-position").value,
+            size: stampSize,
+            opacity: Number(opacityEl.value) / 100,
+            outputFolder: document.getElementById("doc-stamp-output").value.trim(),
+          });
+        } catch (err) {
+          showError("doc-stamp-error", err && err.message ? err.message : String(err));
+        }
+      });
+      document.getElementById("doc-stamp-open").addEventListener("click", () => {
+        const p = document.getElementById("doc-stamp-path").textContent;
+        if (p && bridge) bridge.openPath(p);
+      });
+
+      if (bridge) {
+        if (bridge.onDocumentsLog) {
+          bridge.onDocumentsLog((line) => docLog(line));
+        }
+        if (bridge.onDocumentsResult) {
+          bridge.onDocumentsResult((payload) => {
+            const pdfPath = payload && (payload.pdfPath || payload.pdf_path);
+            docLog("[INFO] Done: " + (pdfPath || JSON.stringify(payload || {})));
+            if (pendingTab === "letterhead") showResult("doc-lh", pdfPath);
+            if (pendingTab === "experience") showResult("doc-ex", pdfPath);
+            if (pendingTab === "stamp") showResult("doc-stamp", pdfPath);
+          });
+        }
+        if (bridge.onDocumentsError) {
+          bridge.onDocumentsError((err) => {
+            const msg = (err && err.message) || String(err || "Unknown error");
+            docLog("[ERROR] " + msg);
+            if (pendingTab === "letterhead") showError("doc-lh-error", msg);
+            if (pendingTab === "experience") showError("doc-ex-error", msg);
+            if (pendingTab === "stamp") showError("doc-stamp-error", msg);
+          });
+        }
+      }
+    }
+
+    fetch("./documents.html")
+      .then((res) => {
+        if (!res.ok) throw new Error("Failed to load documents.html");
+        return res.text();
+      })
+      .then((html) => {
+        const host = document.getElementById("page-documents");
+        if (!host) return;
+        host.innerHTML = html;
+        wireDocumentsUi();
+      })
+      .catch((err) => {
+        const host = document.getElementById("page-documents");
+        if (host) {
+          host.innerHTML =
+            '<header><h1 class="page-title">Documents</h1>' +
+            `<p class="page-subtitle">${err && err.message ? err.message : err}</p></header>`;
+        }
+      });
+
     // Robots & Sitemap
     function wireRobotsSitemapUi() {
       let running = false;
@@ -3704,6 +3969,1068 @@
         if (e.key === "Enter") els.check.click();
       });
     }
+
+    function wireLeadEngineUi() {
+      let leLeads = [];
+      let leAuditResults = [];
+      let leProposals = [];
+      let leFinderTimer = null;
+      let leFinderStartedAt = null;
+      let leAuditorTimer = null;
+      let leAuditorStartedAt = null;
+      let leProposalTimer = null;
+      let leProposalStartedAt = null;
+
+      // Step navigation
+      function leShowStep(stepId) {
+        document.querySelectorAll(".le-tab-btn").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.leStep === stepId);
+        });
+        document.querySelectorAll(".le-panel").forEach((panel) => {
+          panel.classList.toggle("active", panel.id === "le-panel-" + stepId);
+        });
+      }
+
+      document.querySelectorAll(".le-tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (!btn.disabled) leShowStep(btn.dataset.leStep);
+        });
+      });
+
+      function leUnlockStep(stepId) {
+        const btn = document.querySelector(`[data-le-step="${stepId}"]`);
+        if (btn) btn.disabled = false;
+      }
+
+      function leMarkDone(stepId) {
+        const btn = document.querySelector(`[data-le-step="${stepId}"]`);
+        if (btn) {
+          btn.classList.add("done");
+          const num = btn.querySelector(".le-step-num");
+          if (num) num.textContent = "✓";
+        }
+      }
+
+      // Timer helpers
+      function leStartTimer(timerRef, startedAtRef, badgeId) {
+        const badge = document.getElementById(badgeId);
+        if (badge) badge.classList.add("running");
+        return setInterval(() => {
+          if (!startedAtRef.val) return;
+          const secs = Math.floor((Date.now() - startedAtRef.val) / 1000);
+          const mm = String(Math.floor(secs / 60)).padStart(2, "0");
+          const ss = String(secs % 60).padStart(2, "0");
+          if (badge) badge.textContent = mm + ":" + ss;
+        }, 1000);
+      }
+
+      function leStopTimer(timer, badgeId) {
+        clearInterval(timer);
+        const badge = document.getElementById(badgeId);
+        if (badge) badge.classList.remove("running");
+      }
+
+      // Browse output folder
+      document.getElementById("le-browse-output").addEventListener("click", async () => {
+        const bridge = api();
+        if (!bridge) return;
+        const folder = await bridge.browseFolder();
+        if (folder) document.getElementById("le-output-folder").value = folder;
+      });
+
+      // Step 1: Lead Finder → Python backend
+      const leFinderLog = document.getElementById("le-finder-log");
+      const leFinderRun = document.getElementById("le-finder-run");
+      const leFinderStop = document.getElementById("le-finder-stop");
+      let leCsvPath = "";
+
+      // CAPTCHA banner (inside card, above log)
+      let captchaBar = document.getElementById("le-captcha-bar");
+      if (!captchaBar) {
+        captchaBar = document.createElement("div");
+        captchaBar.id = "le-captcha-bar";
+        captchaBar.style.cssText =
+          "display:none;background:#8B1A2E;color:#fff;padding:12px 16px;" +
+          "border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:700;" +
+          "align-items:center;gap:12px;flex-wrap:wrap;";
+        captchaBar.innerHTML =
+          '<span>CAPTCHA detected — solve it in the browser window, then click Continue</span>' +
+          '<button type="button" id="le-captcha-continue" style="background:#fff;color:#8B1A2E;' +
+          'border:0;padding:4px 12px;border-radius:6px;font-weight:700;cursor:pointer;">Continue →</button>';
+        leFinderLog.before(captchaBar);
+        document.getElementById("le-captcha-continue").addEventListener("click", () => {
+          captchaBar.style.display = "none";
+          const bridge = api();
+          if (bridge && bridge.stopLeadFinder) bridge.stopLeadFinder();
+          appendLog(leFinderLog, "[WARNING] Stopped after CAPTCHA — solve in browser, then click Find Leads again.");
+        });
+      }
+
+      function extractDomain(url) {
+        try {
+          return new URL(url).hostname.replace(/^www\./, "");
+        } catch (_e) {
+          return String(url || "")
+            .replace(/^https?:\/\//, "")
+            .replace(/^www\./, "")
+            .split("/")[0] || url;
+        }
+      }
+
+      function leLeadScoreColor(score) {
+        const n = Number(score);
+        if (!Number.isFinite(n)) return "#C62828";
+        if (n >= 90) return "#2E7D32";
+        if (n >= 75) return "#1565C0";
+        if (n >= 50) return "#E65100";
+        return "#C62828";
+      }
+
+      function renderLeadFinderTable(leads) {
+        const tbody = document.getElementById("le-finder-tbody");
+        const empty = document.getElementById("le-finder-empty");
+        tbody.innerHTML = "";
+        if (!leads.length) {
+          empty.style.display = "block";
+          return;
+        }
+        empty.style.display = "none";
+        leads.forEach((lead) => {
+          const tr = document.createElement("tr");
+          const site = lead.website || "";
+          let href = site;
+          if (site && !/^https?:\/\//i.test(site)) href = "https://" + site;
+          const domain = site ? extractDomain(href) : "";
+          const shopifyYes = String(lead.shopify || "").toLowerCase() === "yes";
+          const score = lead.score != null ? lead.score : 0;
+          tr.innerHTML =
+            `<td class="le-truncate" title="${escapeHtml(lead.name || "")}">${escapeHtml(lead.name || "")}</td>` +
+            `<td class="le-truncate">${
+              site
+                ? `<a class="link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(site)}">${escapeHtml(domain)}</a>`
+                : "—"
+            }</td>` +
+            `<td class="le-cell-center"><span class="le-badge ${shopifyYes ? "le-badge-yes" : "le-badge-no"}">${
+              shopifyYes ? "Yes" : "No"
+            }</span></td>` +
+            `<td class="le-truncate" title="${escapeHtml(lead.email || "")}">${escapeHtml(lead.email || "—")}</td>` +
+            `<td class="le-cell-center" style="font-weight:700;color:${leLeadScoreColor(score)}">${escapeHtml(String(score))}</td>`;
+          tbody.appendChild(tr);
+        });
+      }
+
+      if (api()) {
+        api().onLeadFinderLog((line) => {
+          appendLog(leFinderLog, line);
+          const shopifyMatch = String(line || "").match(/Shopify found \((\d+)\/(\d+)\)/i);
+          if (shopifyMatch) {
+            document.getElementById("le-finder-shopify").textContent = shopifyMatch[1];
+            document.getElementById("le-finder-count").textContent = shopifyMatch[1];
+            const pct = Math.round((parseInt(shopifyMatch[1], 10) / parseInt(shopifyMatch[2], 10)) * 100);
+            setProgress(
+              document.getElementById("le-finder-progress-fill"),
+              document.getElementById("le-finder-progress-pct"),
+              document.getElementById("le-finder-progress-label"),
+              pct,
+              String(line).slice(0, 80)
+            );
+          }
+          const checkMatch = String(line || "").match(/Checking \[(\d+)\/(\d+)\]/);
+          if (checkMatch) {
+            const pct = Math.round((parseInt(checkMatch[1], 10) / parseInt(checkMatch[2], 10)) * 100);
+            setProgress(
+              document.getElementById("le-finder-progress-fill"),
+              document.getElementById("le-finder-progress-pct"),
+              document.getElementById("le-finder-progress-label"),
+              pct,
+              String(line).slice(0, 80)
+            );
+          }
+        });
+
+        api().onLeadFinderCaptcha(() => {
+          captchaBar.style.display = "flex";
+          appendLog(leFinderLog, "[WARNING] CAPTCHA detected — solve it in the browser window.");
+        });
+
+        api().onLeadFinderCaptchaDone(() => {
+          captchaBar.style.display = "none";
+          appendLog(leFinderLog, "[INFO] CAPTCHA cleared — continuing.");
+        });
+
+        api().onLeadFinderResult((result) => {
+          if (!result) return;
+          leLeads = result.leads || [];
+          leCsvPath = result.csv_path || "";
+          document.getElementById("le-finder-count").textContent = String(leLeads.length);
+          document.getElementById("le-finder-shopify").textContent = String(result.shopify_count || leLeads.length);
+          renderLeadFinderTable(leLeads);
+          document.getElementById("le-finder-next").disabled = leLeads.length === 0;
+          document.getElementById("le-finder-export").disabled = leLeads.length === 0;
+          appendLog(leFinderLog, `[INFO] Results ready: ${leLeads.length} Shopify lead(s).`);
+        });
+
+        api().onLeadFinderDone((payload) => {
+          leStopTimer(leFinderTimer, "le-finder-timer");
+          leFinderRun.disabled = false;
+          leFinderStop.disabled = true;
+          captchaBar.style.display = "none";
+          const code = payload && typeof payload.code === "number" ? payload.code : -1;
+          const stopped = payload && payload.stopped;
+          if (stopped) {
+            document.getElementById("le-finder-status").textContent = "Stopped";
+            appendLog(leFinderLog, "[WARNING] Lead Finder stopped.");
+            return;
+          }
+          if (code === 0) {
+            document.getElementById("le-finder-status").textContent = "Done";
+            setProgress(
+              document.getElementById("le-finder-progress-fill"),
+              document.getElementById("le-finder-progress-pct"),
+              document.getElementById("le-finder-progress-label"),
+              100,
+              "Done"
+            );
+            if (payload && payload.result) {
+              leLeads = payload.result.leads || leLeads;
+              leCsvPath = payload.result.csv_path || leCsvPath;
+              document.getElementById("le-finder-count").textContent = String(leLeads.length);
+              document.getElementById("le-finder-shopify").textContent = String(
+                payload.result.shopify_count || leLeads.length
+              );
+              renderLeadFinderTable(leLeads);
+              document.getElementById("le-finder-next").disabled = leLeads.length === 0;
+              document.getElementById("le-finder-export").disabled = leLeads.length === 0;
+            }
+          } else {
+            document.getElementById("le-finder-status").textContent = "Failed";
+            appendLog(leFinderLog, `[ERROR] Lead Finder exited with code ${code}.`);
+          }
+        });
+      }
+
+      leFinderRun.addEventListener("click", async () => {
+        const bridge = api();
+        if (!bridge || !bridge.runLeadFinder) {
+          alert("Electron bridge unavailable. Restart the app.");
+          return;
+        }
+        const industry = document.getElementById("le-industry").value.trim();
+        const location = document.getElementById("le-location").value.trim();
+        const outputFolder = document.getElementById("le-output-folder").value.trim();
+        const maxLeads = parseInt(document.getElementById("le-lead-limit").value, 10) || 50;
+        if (!industry || !location) {
+          alert("Enter industry and location.");
+          return;
+        }
+        if (!outputFolder) {
+          alert("Select an output folder.");
+          return;
+        }
+        clearLog(leFinderLog, "[INFO] Starting Lead Finder…");
+        leLeads = [];
+        leCsvPath = "";
+        captchaBar.style.display = "none";
+        document.getElementById("le-finder-tbody").innerHTML = "";
+        document.getElementById("le-finder-empty").style.display = "block";
+        document.getElementById("le-finder-next").disabled = true;
+        document.getElementById("le-finder-export").disabled = true;
+        document.getElementById("le-finder-count").textContent = "0";
+        document.getElementById("le-finder-shopify").textContent = "0";
+        leFinderRun.disabled = true;
+        leFinderStop.disabled = false;
+        document.getElementById("le-finder-status").textContent = "Running";
+        setProgress(
+          document.getElementById("le-finder-progress-fill"),
+          document.getElementById("le-finder-progress-pct"),
+          document.getElementById("le-finder-progress-label"),
+          0,
+          "Running"
+        );
+        const startedAt = { val: Date.now() };
+        leFinderTimer = leStartTimer(null, startedAt, "le-finder-timer");
+        try {
+          await bridge.runLeadFinder({
+            industry,
+            location,
+            maxLeads,
+            outputFolder,
+          });
+        } catch (err) {
+          leStopTimer(leFinderTimer, "le-finder-timer");
+          leFinderRun.disabled = false;
+          leFinderStop.disabled = true;
+          appendLog(leFinderLog, `[ERROR] ${err && err.message ? err.message : err}`);
+          document.getElementById("le-finder-status").textContent = "Failed";
+        }
+      });
+
+      leFinderStop.addEventListener("click", () => {
+        const bridge = api();
+        if (bridge && bridge.stopLeadFinder) bridge.stopLeadFinder();
+        leStopTimer(leFinderTimer, "le-finder-timer");
+        leFinderRun.disabled = false;
+        leFinderStop.disabled = true;
+        captchaBar.style.display = "none";
+        appendLog(leFinderLog, "[WARNING] Stop requested.");
+        document.getElementById("le-finder-status").textContent = "Stopped";
+      });
+
+      document.getElementById("le-finder-export").addEventListener("click", async () => {
+        const bridge = api();
+        if (!bridge || !leLeads.length) {
+          alert("No leads to export yet.");
+          return;
+        }
+        const target = leCsvPath || document.getElementById("le-output-folder").value.trim();
+        if (!target) {
+          alert("Output file not available yet.");
+          return;
+        }
+        const result = await bridge.openPath(target);
+        if (result && result.ok === false) alert(result.error || "Could not open file.");
+      });
+
+      // Proceed buttons — unlock next step
+      document.getElementById("le-finder-next").addEventListener("click", () => {
+        leMarkDone("finder");
+        leUnlockStep("auditor");
+        leShowStep("auditor");
+      });
+
+      // Step 2: Store Auditor → Python backend
+      const leAuditorLog = document.getElementById("le-auditor-log");
+      const leAuditorRun = document.getElementById("le-auditor-run");
+      const leAuditorStop = document.getElementById("le-auditor-stop");
+
+      function leDomainFromUrl(url) {
+        try {
+          return new URL(String(url).startsWith("http") ? url : "https://" + url).hostname.replace(/^www\./, "");
+        } catch (_e) {
+          return String(url || "").replace(/^https?:\/\//, "").split("/")[0] || "store";
+        }
+      }
+
+      function lePageSpeedBadge(perf, lighthouseFailed) {
+        const n = Number(perf);
+        const failed =
+          lighthouseFailed === true ||
+          perf == null ||
+          perf === "" ||
+          !Number.isFinite(n) ||
+          n === 0;
+        if (failed) {
+          return '<span class="le-badge le-badge-score gray">N/A</span>';
+        }
+        let cls = "green";
+        if (n < 50) cls = "red";
+        else if (n < 75) cls = "orange";
+        return `<span class="le-badge le-badge-score ${cls}">${escapeHtml(String(n))}/100</span>`;
+      }
+
+      function appendAuditorResultRow(result, index) {
+        const tbody = document.getElementById("le-auditor-tbody");
+        const empty = document.getElementById("le-auditor-empty");
+        if (empty) empty.style.display = "none";
+        const url = (result && result.url) || "";
+        const domain = (result && result.domain) || leDomainFromUrl(url);
+        const perf = result && result.scores ? result.scores.performance : null;
+        const theme = (result && result.theme) || "—";
+        const issuesCount = Array.isArray(result && result.issues) ? result.issues.length : 0;
+        const href = url || (domain ? "https://" + domain : "");
+        const pdfPath = (result && (result.pdf_path || result.pdfPath)) || "";
+        const tr = document.createElement("tr");
+        tr.innerHTML =
+          `<td class="le-truncate" title="${escapeHtml(domain)}">${
+            href
+              ? `<a class="link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(domain)}</a>`
+              : escapeHtml(domain)
+          }</td>` +
+          `<td class="le-cell-center">${lePageSpeedBadge(perf, result && result.lighthouse_failed)}</td>` +
+          `<td class="le-truncate le-theme-text" title="${escapeHtml(theme)}">${escapeHtml(theme)}</td>` +
+          `<td class="le-cell-center">${
+            issuesCount > 0
+              ? `<span class="le-issues-badge">${issuesCount}</span>`
+              : `<span class="le-issues-zero">0</span>`
+          }</td>` +
+          `<td>${
+            pdfPath
+              ? `<div class="le-actions"><button class="le-btn-compact" type="button" data-audit-pdf="${index}">📄 Report</button></div>`
+              : `<span class="le-issues-zero">—</span>`
+          }</td>`;
+        tbody.appendChild(tr);
+      }
+
+      document.getElementById("le-auditor-tbody").addEventListener("click", async (e) => {
+        const t = e.target;
+        if (!(t instanceof HTMLElement)) return;
+        if (!t.hasAttribute("data-audit-pdf")) return;
+        const idx = parseInt(t.getAttribute("data-audit-pdf"), 10);
+        const item = leAuditResults[idx];
+        const pdfPath = item && (item.pdf_path || item.pdfPath);
+        if (!pdfPath) {
+          alert("Report PDF not available yet.");
+          return;
+        }
+        const bridge = api();
+        if (bridge && bridge.openPath) {
+          const result = await bridge.openPath(pdfPath);
+          if (result && result.ok === false) alert(result.error || "Could not open PDF.");
+        }
+      });
+
+      if (api()) {
+        api().onLeadAuditorLog((line) => {
+          appendLog(leAuditorLog, line);
+          const startMatch = String(line || "").match(
+            /\[INFO\] Starting Store Auditor —\s*(.+)/i
+          );
+          if (startMatch) {
+            const domain = leDomainFromUrl(startMatch[1].trim());
+            const labelEl = document.getElementById("le-auditor-progress-label");
+            if (labelEl) labelEl.textContent = "Auditing " + domain;
+          }
+        });
+
+        api().onLeadAuditorProgress((payload) => {
+          const done = payload && typeof payload.done === "number" ? payload.done : 0;
+          const total = payload && typeof payload.total === "number" ? payload.total : 0;
+          document.getElementById("le-auditor-count").textContent = String(done);
+          document.getElementById("le-auditor-remaining").textContent = String(
+            Math.max(0, total - done)
+          );
+          const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+          setProgress(
+            document.getElementById("le-auditor-progress-fill"),
+            document.getElementById("le-auditor-progress-pct"),
+            document.getElementById("le-auditor-progress-label"),
+            pct,
+            document.getElementById("le-auditor-progress-label").textContent || "Running"
+          );
+        });
+
+        api().onLeadAuditorResult((result) => {
+          if (!result) return;
+          const idx = leAuditResults.length;
+          leAuditResults.push(result);
+          appendAuditorResultRow(result, idx);
+          document.getElementById("le-auditor-next").disabled = leAuditResults.length === 0;
+          const pdfNote = result.pdf_path || result.pdfPath ? " — PDF ready" : "";
+          appendLog(
+            leAuditorLog,
+            `[INFO] Audit complete: ${result.domain || result.url || "store"} — ${
+              Array.isArray(result.issues) ? result.issues.length : 0
+            } issue(s)${pdfNote}`
+          );
+        });
+
+        api().onLeadAuditorDone((payload) => {
+          leStopTimer(leAuditorTimer, "le-auditor-timer");
+          leAuditorRun.disabled = false;
+          leAuditorStop.disabled = true;
+          const stopped = payload && payload.stopped;
+          if (stopped) {
+            document.getElementById("le-auditor-status").textContent = "Stopped";
+            appendLog(leAuditorLog, "[WARNING] Store Auditor stopped.");
+            return;
+          }
+          document.getElementById("le-auditor-status").textContent = "Done";
+          setProgress(
+            document.getElementById("le-auditor-progress-fill"),
+            document.getElementById("le-auditor-progress-pct"),
+            document.getElementById("le-auditor-progress-label"),
+            100,
+            "Done"
+          );
+          if (leAuditResults.length > 0) {
+            leMarkDone("auditor");
+            document.getElementById("le-auditor-next").disabled = false;
+          }
+          appendLog(
+            leAuditorLog,
+            `[INFO] Batch complete: ${leAuditResults.length} audit(s).`
+          );
+        });
+      }
+
+      leAuditorRun.addEventListener("click", async () => {
+        const bridge = api();
+        if (!bridge || !bridge.runLeadAuditor) {
+          alert("Electron bridge unavailable. Restart the app.");
+          return;
+        }
+        if (!leLeads.length) {
+          alert("Run Lead Finder first");
+          return;
+        }
+        const outputFolder = document.getElementById("le-output-folder").value.trim();
+        if (!outputFolder) {
+          alert("Select an output folder.");
+          return;
+        }
+        clearLog(leAuditorLog, "[INFO] Starting Store Auditor…");
+        leAuditResults = [];
+        document.getElementById("le-auditor-tbody").innerHTML = "";
+        document.getElementById("le-auditor-empty").style.display = "block";
+        document.getElementById("le-auditor-next").disabled = true;
+        document.getElementById("le-auditor-count").textContent = "0";
+        document.getElementById("le-auditor-remaining").textContent = String(leLeads.length);
+        leAuditorRun.disabled = true;
+        leAuditorStop.disabled = false;
+        document.getElementById("le-auditor-status").textContent = "Running";
+        setProgress(
+          document.getElementById("le-auditor-progress-fill"),
+          document.getElementById("le-auditor-progress-pct"),
+          document.getElementById("le-auditor-progress-label"),
+          0,
+          "Running"
+        );
+        const startedAt = { val: Date.now() };
+        leAuditorStartedAt = startedAt.val;
+        leAuditorTimer = leStartTimer(null, startedAt, "le-auditor-timer");
+        try {
+          await bridge.runLeadAuditor({
+            leads: leLeads,
+            outputFolder,
+            mode: "batch",
+          });
+        } catch (err) {
+          leStopTimer(leAuditorTimer, "le-auditor-timer");
+          leAuditorRun.disabled = false;
+          leAuditorStop.disabled = true;
+          appendLog(leAuditorLog, `[ERROR] ${err && err.message ? err.message : err}`);
+          document.getElementById("le-auditor-status").textContent = "Failed";
+        }
+      });
+
+      leAuditorStop.addEventListener("click", () => {
+        const bridge = api();
+        if (bridge && bridge.stopLeadAuditor) bridge.stopLeadAuditor();
+        leStopTimer(leAuditorTimer, "le-auditor-timer");
+        leAuditorRun.disabled = false;
+        leAuditorStop.disabled = true;
+        appendLog(leAuditorLog, "[WARNING] Stop requested.");
+        document.getElementById("le-auditor-status").textContent = "Stopped";
+      });
+
+      document.getElementById("le-auditor-next").addEventListener("click", () => {
+        leMarkDone("auditor");
+        leUnlockStep("proposal");
+        leShowStep("proposal");
+      });
+
+      // Step 3: Proposal Generator → Python backend
+      const leProposalLog = document.getElementById("le-proposal-log");
+      const leProposalRun = document.getElementById("le-proposal-run");
+      const leProposalStop = document.getElementById("le-proposal-stop");
+
+      function leRatingClass(score) {
+        const n = Number(score);
+        if (!Number.isFinite(n)) return "red";
+        if (n >= 8) return "green";
+        if (n >= 6) return "orange";
+        return "red";
+      }
+
+      function leRegionLabel(region) {
+        const map = {
+          UK: "🇬🇧 UK",
+          US: "🇺🇸 US",
+          AU: "🇦🇺 AU",
+          EU: "🇪🇺 EU",
+          CA: "🇨🇦 CA",
+          ME: "🌍 ME",
+          INTL: "🌐 INTL",
+        };
+        const key = String(region || "").toUpperCase();
+        return map[key] || key || "—";
+      }
+
+      function leStatusBadgeClass(label) {
+        const s = String(label || "").toLowerCase();
+        if (s.includes("strong")) return "green";
+        if (s.includes("good")) return "blue";
+        if (s.includes("moderate")) return "orange";
+        if (s.includes("weak")) return "red";
+        return "blue";
+      }
+
+      function appendProposalRow(result, index) {
+        const tbody = document.getElementById("le-proposal-tbody");
+        const empty = document.getElementById("le-proposal-empty");
+        if (empty) empty.style.display = "none";
+        const store =
+          (result && (result.store || result.domain)) ||
+          (result && result.website) ||
+          "Store";
+        const region = (result && result.region) || "—";
+        const rating = (result && result.rating) || {};
+        const score = rating.score != null ? rating.score : "—";
+        const max = rating.max != null ? rating.max : 10;
+        const label = rating.label || "—";
+        const ratingCls = leRatingClass(score);
+        const statusCls = leStatusBadgeClass(label);
+        const tr = document.createElement("tr");
+        tr.innerHTML =
+          `<td class="le-truncate" title="${escapeHtml(String(store))}">${escapeHtml(String(store))}</td>` +
+          `<td><span class="le-region">${escapeHtml(leRegionLabel(region))}</span></td>` +
+          `<td class="le-cell-center"><span class="le-rating ${ratingCls}">${escapeHtml(String(score))}/${escapeHtml(String(max))}</span></td>` +
+          `<td><span class="le-badge le-badge-status ${statusCls}" title="${escapeHtml(String(label))}">${escapeHtml(String(label))}</span></td>` +
+          `<td><div class="le-actions">` +
+          `<button class="le-btn-compact" type="button" data-proposal-pdf="${index}">📄 PDF</button>` +
+          `<button class="le-btn-compact" type="button" data-proposal-copy="${index}">📋 Copy</button>` +
+          `<button class="le-btn-compact" type="button" data-proposal-outreach="${index}">✉ Outreach</button>` +
+          `</div></td>`;
+        tbody.appendChild(tr);
+      }
+
+      function leMatchLeadEmail(proposal) {
+        const domain = String(
+          (proposal && (proposal.domain || proposal.website)) || ""
+        )
+          .toLowerCase()
+          .replace(/^https?:\/\//, "")
+          .replace(/^www\./, "")
+          .split("/")[0];
+        for (const lead of leLeads) {
+          const site = String(lead.website || "")
+            .toLowerCase()
+            .replace(/^https?:\/\//, "")
+            .replace(/^www\./, "")
+            .split("/")[0];
+          if (domain && site && (domain === site || domain.includes(site) || site.includes(domain))) {
+            return String(lead.email || "").trim();
+          }
+        }
+        return "";
+      }
+
+      function leProposalIssues(proposal) {
+        const matched = leAuditResults.find((a) => {
+          const aDomain = String((a && (a.domain || a.url)) || "")
+            .toLowerCase()
+            .replace(/^https?:\/\//, "")
+            .replace(/^www\./, "")
+            .split("/")[0];
+          const pDomain = String((proposal && (proposal.domain || proposal.website)) || "")
+            .toLowerCase()
+            .replace(/^https?:\/\//, "")
+            .replace(/^www\./, "")
+            .split("/")[0];
+          return aDomain && pDomain && (aDomain === pDomain || aDomain.includes(pDomain) || pDomain.includes(aDomain));
+        });
+        const issues = (matched && matched.issues) || [];
+        return issues
+          .slice(0, 3)
+          .map((i) => (i && i.title) || String(i || ""))
+          .filter(Boolean);
+      }
+
+      document.getElementById("le-proposal-tbody").addEventListener("click", async (e) => {
+        const t = e.target;
+        if (!(t instanceof HTMLElement)) return;
+        const bridge = api();
+        if (t.hasAttribute("data-proposal-pdf")) {
+          const idx = parseInt(t.getAttribute("data-proposal-pdf"), 10);
+          const item = leProposals[idx];
+          const pdfPath = item && item.pdfPath;
+          if (!pdfPath) {
+            alert("PDF path not available.");
+            return;
+          }
+          if (bridge && bridge.openPath) {
+            const result = await bridge.openPath(pdfPath);
+            if (result && result.ok === false) alert(result.error || "Could not open PDF.");
+          }
+          return;
+        }
+        if (t.hasAttribute("data-proposal-copy")) {
+          const idx = parseInt(t.getAttribute("data-proposal-copy"), 10);
+          const item = leProposals[idx];
+          const text = item && item.proposalText;
+          if (!text) {
+            alert("Proposal text not available.");
+            return;
+          }
+          try {
+            await navigator.clipboard.writeText(text);
+            appendLog(leProposalLog, "[INFO] Proposal text copied to clipboard.");
+          } catch (_err) {
+            alert("Could not copy to clipboard.");
+          }
+          return;
+        }
+        if (t.hasAttribute("data-proposal-outreach")) {
+          const idx = parseInt(t.getAttribute("data-proposal-outreach"), 10);
+          const item = leProposals[idx];
+          if (!item) return;
+          if (!bridge || !bridge.outreachAdd) {
+            alert("Outreach bridge unavailable. Restart the app.");
+            return;
+          }
+          const email = leMatchLeadEmail(item);
+          if (!email) {
+            alert("No email found for this lead. Re-run Lead Finder with email capture, or add manually.");
+            return;
+          }
+          const brand = item.store || item.domain || "Store";
+          try {
+            appendLog(leProposalLog, `[INFO] Adding ${brand} to outreach…`);
+            await bridge.outreachAdd({
+              brandName: brand,
+              email,
+              proposalPdfPath: item.pdfPath || "",
+              region: item.region || "",
+              issues: leProposalIssues(item),
+            });
+            appendLog(leProposalLog, `[INFO] ${brand} queued for outreach.`);
+            leUnlockStep("outreach");
+            if (typeof window.__leRefreshOutreach === "function") {
+              window.__leRefreshOutreach();
+            }
+          } catch (err) {
+            alert(err && err.message ? err.message : String(err));
+          }
+        }
+      });
+
+      if (api()) {
+        if (api().onProposalLog) {
+          api().onProposalLog((line) => appendLog(leProposalLog, line));
+        }
+        if (api().onProposalProgress) {
+          api().onProposalProgress((payload) => {
+            const done = payload && typeof payload.done === "number" ? payload.done : 0;
+            const total = payload && typeof payload.total === "number" ? payload.total : 0;
+            document.getElementById("le-proposal-count").textContent = String(done);
+            document.getElementById("le-proposal-remaining").textContent = String(
+              Math.max(0, total - done)
+            );
+            const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+            setProgress(
+              document.getElementById("le-proposal-progress-fill"),
+              document.getElementById("le-proposal-progress-pct"),
+              document.getElementById("le-proposal-progress-label"),
+              pct,
+              pct >= 100 ? "Done" : "Generating"
+            );
+          });
+        }
+        if (api().onProposalResult) {
+          api().onProposalResult((result) => {
+            if (!result) return;
+            const idx = leProposals.length;
+            leProposals.push(result);
+            appendProposalRow(result, idx);
+            document.getElementById("le-proposal-next").disabled = leProposals.length === 0;
+            const rating = result.rating || {};
+            appendLog(
+              leProposalLog,
+              `[INFO] Proposal ready: ${result.store || result.domain || "store"} — ${
+                rating.score != null ? rating.score : "?"
+              }/10 (${result.region || "?"})`
+            );
+          });
+        }
+        if (api().onProposalDone) {
+          api().onProposalDone((payload) => {
+            leStopTimer(leProposalTimer, "le-proposal-timer");
+            leProposalRun.disabled = false;
+            leProposalStop.disabled = true;
+            const stopped = payload && payload.stopped;
+            if (stopped) {
+              document.getElementById("le-proposal-status").textContent = "Stopped";
+              appendLog(leProposalLog, "[WARNING] Proposal Generator stopped.");
+              return;
+            }
+            document.getElementById("le-proposal-status").textContent = "Done";
+            setProgress(
+              document.getElementById("le-proposal-progress-fill"),
+              document.getElementById("le-proposal-progress-pct"),
+              document.getElementById("le-proposal-progress-label"),
+              100,
+              "Done"
+            );
+            if (leProposals.length > 0) {
+              leMarkDone("proposal");
+              document.getElementById("le-proposal-next").disabled = false;
+            }
+            appendLog(
+              leProposalLog,
+              `[INFO] Batch complete: ${leProposals.length} proposal(s).`
+            );
+          });
+        }
+      }
+
+      leProposalRun.addEventListener("click", async () => {
+        const bridge = api();
+        if (!bridge || !bridge.runProposalGenerator) {
+          alert("Electron bridge unavailable. Restart the app.");
+          return;
+        }
+        if (!leAuditResults.length) {
+          alert("Run Store Auditor first.");
+          return;
+        }
+        const outputFolder = document.getElementById("le-output-folder").value.trim();
+        if (!outputFolder) {
+          alert("Select an output folder.");
+          return;
+        }
+        clearLog(leProposalLog, "[INFO] Starting Proposal Generator…");
+        leProposals = [];
+        document.getElementById("le-proposal-tbody").innerHTML = "";
+        document.getElementById("le-proposal-empty").style.display = "block";
+        document.getElementById("le-proposal-next").disabled = true;
+        document.getElementById("le-proposal-count").textContent = "0";
+        document.getElementById("le-proposal-remaining").textContent = String(
+          leAuditResults.length
+        );
+        leProposalRun.disabled = true;
+        leProposalStop.disabled = false;
+        document.getElementById("le-proposal-status").textContent = "Running";
+        setProgress(
+          document.getElementById("le-proposal-progress-fill"),
+          document.getElementById("le-proposal-progress-pct"),
+          document.getElementById("le-proposal-progress-label"),
+          0,
+          "Running"
+        );
+        const startedAt = { val: Date.now() };
+        leProposalStartedAt = startedAt.val;
+        leProposalTimer = leStartTimer(null, startedAt, "le-proposal-timer");
+        try {
+          await bridge.runProposalGenerator({
+            leads: leLeads,
+            auditResults: leAuditResults,
+            location: document.getElementById("le-location").value.trim(),
+            outputFolder,
+          });
+        } catch (err) {
+          leStopTimer(leProposalTimer, "le-proposal-timer");
+          leProposalRun.disabled = false;
+          leProposalStop.disabled = true;
+          appendLog(leProposalLog, `[ERROR] ${err && err.message ? err.message : err}`);
+          document.getElementById("le-proposal-status").textContent = "Failed";
+        }
+      });
+
+      leProposalStop.addEventListener("click", () => {
+        const bridge = api();
+        if (bridge && bridge.stopProposalGenerator) bridge.stopProposalGenerator();
+        leStopTimer(leProposalTimer, "le-proposal-timer");
+        leProposalRun.disabled = false;
+        leProposalStop.disabled = true;
+        appendLog(leProposalLog, "[WARNING] Stop requested.");
+        document.getElementById("le-proposal-status").textContent = "Stopped";
+      });
+
+      document.getElementById("le-proposal-next").addEventListener("click", () => {
+        leMarkDone("proposal");
+        leUnlockStep("outreach");
+        leShowStep("outreach");
+        if (typeof window.__leRefreshOutreach === "function") {
+          window.__leRefreshOutreach();
+        }
+      });
+
+      // Step 4: Outreach Engine
+      const leOutreachLog = document.getElementById("le-outreach-log");
+      const leOutreachStart = document.getElementById("le-outreach-start");
+      const leOutreachStop = document.getElementById("le-outreach-stop");
+      const leOutreachRefresh = document.getElementById("le-outreach-refresh");
+      let leOutreachLeads = [];
+
+      function leEmailStatusIcon(status) {
+        if (status === "sent") return "✅";
+        if (status === "failed") return "❌";
+        return "⏳";
+      }
+
+      function renderOutreachQueue(leads) {
+        const tbody = document.getElementById("le-outreach-tbody");
+        const empty = document.getElementById("le-outreach-empty");
+        tbody.innerHTML = "";
+        leOutreachLeads = Array.isArray(leads) ? leads : [];
+        if (!leOutreachLeads.length) {
+          empty.style.display = "block";
+          document.getElementById("le-outreach-queued").textContent = "0";
+          document.getElementById("le-outreach-sent").textContent = "0";
+          document.getElementById("le-outreach-failed").textContent = "0";
+          document.getElementById("le-outreach-next").disabled = true;
+          return;
+        }
+        empty.style.display = "none";
+        let sentTotal = 0;
+        let failTotal = 0;
+        leOutreachLeads.forEach((row) => {
+          const emails = row.emails || [];
+          emails.forEach((e) => {
+            if (e.status === "sent") sentTotal += 1;
+            if (e.status === "failed") failTotal += 1;
+          });
+          const cells = [1, 2, 3, 4, 5]
+            .map((n) => {
+              const e = emails.find((x) => x.n === n) || { status: "pending" };
+              const tip = e.scheduled ? ` title="${escapeHtml(String(e.scheduled))}"` : "";
+              return `<td class="le-cell-center"${tip}>${leEmailStatusIcon(e.status)}</td>`;
+            })
+            .join("");
+          const paused = String(row.status || "") === "paused";
+          const tr = document.createElement("tr");
+          tr.innerHTML =
+            `<td class="le-truncate" title="${escapeHtml(row.brand_name || "")}">${escapeHtml(row.brand_name || "")}</td>` +
+            `<td class="le-truncate" title="${escapeHtml(row.recipient_email || "")}">${escapeHtml(row.recipient_email || "")}</td>` +
+            cells +
+            `<td>${escapeHtml(row.status || "—")}</td>` +
+            `<td><div class="le-actions">` +
+            (paused
+              ? `<button class="le-btn-compact" type="button" data-outreach-resume="${row.id}">Resume</button>`
+              : `<button class="le-btn-compact" type="button" data-outreach-pause="${row.id}">Pause</button>`) +
+            `</div></td>`;
+          tbody.appendChild(tr);
+        });
+        document.getElementById("le-outreach-queued").textContent = String(leOutreachLeads.length);
+        document.getElementById("le-outreach-sent").textContent = String(sentTotal);
+        document.getElementById("le-outreach-failed").textContent = String(failTotal);
+        document.getElementById("le-outreach-next").disabled = leOutreachLeads.length === 0;
+      }
+
+      async function refreshOutreachQueue() {
+        const bridge = api();
+        if (!bridge || !bridge.outreachStatus) return;
+        try {
+          const result = await bridge.outreachStatus();
+          const leads = (result && result.leads) || [];
+          renderOutreachQueue(leads);
+        } catch (err) {
+          appendLog(
+            leOutreachLog,
+            `[ERROR] ${err && err.message ? err.message : err}`
+          );
+        }
+      }
+      window.__leRefreshOutreach = refreshOutreachQueue;
+
+      document.getElementById("le-outreach-tbody").addEventListener("click", async (e) => {
+        const t = e.target;
+        if (!(t instanceof HTMLElement)) return;
+        const bridge = api();
+        if (!bridge) return;
+        if (t.hasAttribute("data-outreach-pause")) {
+          const id = parseInt(t.getAttribute("data-outreach-pause"), 10);
+          try {
+            await bridge.outreachPause(id);
+            appendLog(leOutreachLog, `[INFO] Paused lead #${id}`);
+            await refreshOutreachQueue();
+          } catch (err) {
+            alert(err && err.message ? err.message : String(err));
+          }
+          return;
+        }
+        if (t.hasAttribute("data-outreach-resume")) {
+          const id = parseInt(t.getAttribute("data-outreach-resume"), 10);
+          try {
+            await bridge.outreachResume(id);
+            appendLog(leOutreachLog, `[INFO] Resumed lead #${id}`);
+            await refreshOutreachQueue();
+          } catch (err) {
+            alert(err && err.message ? err.message : String(err));
+          }
+        }
+      });
+
+      if (api()) {
+        if (api().onOutreachLog) {
+          api().onOutreachLog((line) => appendLog(leOutreachLog, line));
+        }
+        if (api().onOutreachResult) {
+          api().onOutreachResult((payload) => {
+            if (payload && payload.action === "status" && payload.leads) {
+              renderOutreachQueue(payload.leads);
+            }
+          });
+        }
+        if (api().onOutreachSchedulerStarted) {
+          api().onOutreachSchedulerStarted(() => {
+            document.getElementById("le-outreach-status").textContent = "Running";
+            leOutreachStart.disabled = true;
+            leOutreachStop.disabled = false;
+            appendLog(leOutreachLog, "[INFO] Scheduler started.");
+          });
+        }
+        if (api().onOutreachSchedulerDone) {
+          api().onOutreachSchedulerDone((payload) => {
+            leOutreachStart.disabled = false;
+            leOutreachStop.disabled = true;
+            document.getElementById("le-outreach-status").textContent =
+              payload && payload.stopped ? "Stopped" : "Idle";
+            appendLog(leOutreachLog, "[INFO] Scheduler stopped.");
+            refreshOutreachQueue();
+          });
+        }
+      }
+
+      leOutreachRefresh.addEventListener("click", () => refreshOutreachQueue());
+
+      leOutreachStart.addEventListener("click", async () => {
+        const bridge = api();
+        if (!bridge || !bridge.outreachStartScheduler) {
+          alert("Outreach bridge unavailable. Restart the app.");
+          return;
+        }
+        try {
+          clearLog(leOutreachLog, "[INFO] Starting outreach scheduler…");
+          await bridge.outreachStartScheduler();
+          document.getElementById("le-outreach-status").textContent = "Running";
+          leOutreachStart.disabled = true;
+          leOutreachStop.disabled = false;
+        } catch (err) {
+          appendLog(leOutreachLog, `[ERROR] ${err && err.message ? err.message : err}`);
+          document.getElementById("le-outreach-status").textContent = "Failed";
+        }
+      });
+
+      leOutreachStop.addEventListener("click", () => {
+        const bridge = api();
+        if (bridge && bridge.outreachStopScheduler) bridge.outreachStopScheduler();
+        leOutreachStart.disabled = false;
+        leOutreachStop.disabled = true;
+        document.getElementById("le-outreach-status").textContent = "Stopped";
+        appendLog(leOutreachLog, "[WARNING] Stop requested.");
+      });
+
+      refreshOutreachQueue();
+
+      document.getElementById("le-outreach-next").addEventListener("click", () => {
+        leMarkDone("outreach");
+        leUnlockStep("crm");
+        leUnlockStep("retention");
+        leUnlockStep("inbound");
+        leShowStep("crm");
+      });
+    }
+
+    fetch("./lead-engine.html")
+      .then((res) => {
+        if (!res.ok) throw new Error("Failed to load lead-engine.html");
+        return res.text();
+      })
+      .then((html) => {
+        const host = document.getElementById("page-leads");
+        if (!host) return;
+        host.innerHTML = html;
+        wireLeadEngineUi();
+      })
+      .catch((err) => {
+        const host = document.getElementById("page-leads");
+        if (host) {
+          host.innerHTML =
+            '<header><h1 class="page-title">Lead Engine</h1>' +
+            `<p class="page-subtitle">${err && err.message ? err.message : err}</p></header>`;
+        }
+      });
 
     fetch("./robots-sitemap.html")
       .then((res) => {

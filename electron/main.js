@@ -5,6 +5,16 @@ const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
 
+// ── Hot reload (development only)
+if (!app.isPackaged) {
+  try {
+    require('electron-reload')(__dirname, {
+      electron: require('electron'),
+      hardResetMethod: 'exit'
+    });
+  } catch (e) {}
+}
+
 const PROJECT_ROOT = path.join(__dirname, "..");
 const PYTHON_EXE =
   "C:\\Users\\zalim\\AppData\\Local\\Programs\\Python\\Python312\\python.exe";
@@ -71,6 +81,12 @@ const jobs = {
   merger: { proc: null, stopped: false, meta: {} },
   resizer: { proc: null, stopped: false, meta: {} },
   robots: { proc: null, stopped: false, meta: {} },
+  "lead-finder": { proc: null, stopped: false, meta: {} },
+  "store-auditor": { proc: null, stopped: false, meta: {} },
+  "lead-auditor": { proc: null, stopped: false, meta: {}, looping: false },
+  "proposal-generator": { proc: null, stopped: false, meta: {}, looping: false },
+  outreach: { proc: null, stopped: false, meta: {} },
+  documents: { proc: null, stopped: false, meta: {} },
 };
 
 function resolveAppIcon() {
@@ -380,6 +396,15 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
   mainWindow.on("closed", () => {
     mainWindow = null;
+  });
+
+  // F5 to reload renderer
+  const { globalShortcut } = require("electron");
+  globalShortcut.register("F5", () => {
+    if (mainWindow) mainWindow.reload();
+  });
+  globalShortcut.register("CommandOrControl+Shift+I", () => {
+    if (mainWindow) mainWindow.webContents.toggleDevTools();
   });
 }
 
@@ -1090,6 +1115,873 @@ function registerIpc() {
     }
     return { ok: true, path: pdfPath };
   });
+
+  // ── Lead Engine: Lead Finder
+  ipcMain.handle("run-lead-finder", async (_event, config = {}) => {
+    const scriptPath = path.join(
+      PROJECT_ROOT,
+      "sentivo_extractor",
+      "cli",
+      "lead_engine",
+      "finder_cli.py"
+    );
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`finder_cli.py not found: ${scriptPath}`);
+    }
+    ensurePython();
+    const job = jobs["lead-finder"];
+    if (!job) throw new Error("Unknown job: lead-finder");
+    if (job.proc) throw new Error("A lead-finder job is already running.");
+
+    const env = { ...process.env };
+    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+    env.PYTHONUTF8 = "1";
+
+    job.stopped = false;
+    job.meta = {};
+
+    sendToRenderer(
+      "lead-finder-log",
+      `[INFO] CMD: ${PYTHON_EXE} ${scriptPath}`
+    );
+
+    const proc = spawn(PYTHON_EXE, [scriptPath], {
+      cwd: PROJECT_ROOT,
+      env,
+      windowsHide: true,
+    });
+    job.proc = proc;
+
+    const emitLines = (stream) => {
+      const rl = readline.createInterface({
+        input: stream,
+        crlfDelay: Infinity,
+      });
+      rl.on("line", (line) => {
+        const text = String(line);
+        if (text.startsWith("<<<CAPTCHA>>>")) {
+          sendToRenderer("lead-finder-captcha", true);
+          return;
+        }
+        if (text.startsWith("<<<CAPTCHA_DONE>>>")) {
+          sendToRenderer("lead-finder-captcha-done", true);
+          return;
+        }
+        if (text.startsWith("<<<RESULT>>>")) {
+          try {
+            const result = JSON.parse(text.slice("<<<RESULT>>>".length));
+            job.meta.result = result;
+            sendToRenderer("lead-finder-result", result);
+          } catch (_err) {
+            /* ignore parse errors */
+          }
+          return;
+        }
+        sendToRenderer("lead-finder-log", text);
+      });
+    };
+    if (proc.stdout) emitLines(proc.stdout);
+    if (proc.stderr) emitLines(proc.stderr);
+
+    proc.on("error", (err) => {
+      sendToRenderer(
+        "lead-finder-log",
+        `[ERROR] Failed to start Python: ${err.message}`
+      );
+      job.proc = null;
+      sendToRenderer("lead-finder-done", {
+        code: -1,
+        stopped: false,
+        error: err.message,
+        ...job.meta,
+      });
+    });
+
+    proc.on("close", (code) => {
+      const wasStopped = job.stopped;
+      job.proc = null;
+      job.stopped = false;
+      sendToRenderer("lead-finder-done", {
+        code: code == null ? -1 : code,
+        stopped: wasStopped,
+        ...job.meta,
+      });
+    });
+
+    try {
+      proc.stdin.write(JSON.stringify(config || {}));
+      proc.stdin.end();
+    } catch (err) {
+      sendToRenderer(
+        "lead-finder-log",
+        `[ERROR] Failed to send payload: ${err && err.message ? err.message : err}`
+      );
+    }
+
+    return { ok: true, pid: proc.pid };
+  });
+
+  ipcMain.on("stop-lead-finder", () => {
+    killJob("lead-finder");
+  });
+
+  // ── Lead Engine: Store Auditor
+  ipcMain.handle("run-store-auditor", async (_event, config = {}) => {
+    const scriptPath = path.join(
+      PROJECT_ROOT,
+      "sentivo_extractor",
+      "cli",
+      "lead_engine",
+      "auditor_cli.py"
+    );
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`auditor_cli.py not found: ${scriptPath}`);
+    }
+    ensurePython();
+    const job = jobs["store-auditor"];
+    if (!job) throw new Error("Unknown job: store-auditor");
+    if (job.proc) throw new Error("A store-auditor job is already running.");
+
+    const env = { ...process.env };
+    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+    env.PYTHONUTF8 = "1";
+
+    job.stopped = false;
+    job.meta = {};
+
+    sendToRenderer(
+      "store-auditor-log",
+      `[INFO] CMD: ${PYTHON_EXE} ${scriptPath}`
+    );
+
+    const proc = spawn(PYTHON_EXE, [scriptPath], {
+      cwd: PROJECT_ROOT,
+      env,
+      windowsHide: true,
+    });
+    job.proc = proc;
+
+    const emitLines = (stream) => {
+      const rl = readline.createInterface({
+        input: stream,
+        crlfDelay: Infinity,
+      });
+      rl.on("line", (line) => {
+        const text = String(line);
+        if (text.startsWith("<<<AUDIT_RESULT>>>")) {
+          try {
+            const result = JSON.parse(
+              text.slice("<<<AUDIT_RESULT>>>".length)
+            );
+            job.meta.result = result;
+            sendToRenderer("store-auditor-result", result);
+          } catch (_err) {
+            /* ignore parse errors */
+          }
+          return;
+        }
+        sendToRenderer("store-auditor-log", text);
+      });
+    };
+    if (proc.stdout) emitLines(proc.stdout);
+    if (proc.stderr) emitLines(proc.stderr);
+
+    proc.on("error", (err) => {
+      sendToRenderer(
+        "store-auditor-log",
+        `[ERROR] Failed to start Python: ${err.message}`
+      );
+      job.proc = null;
+      sendToRenderer("store-auditor-done", {
+        code: -1,
+        stopped: false,
+        error: err.message,
+        ...job.meta,
+      });
+    });
+
+    proc.on("close", (code) => {
+      const wasStopped = job.stopped;
+      job.proc = null;
+      job.stopped = false;
+      sendToRenderer("store-auditor-done", {
+        code: code == null ? -1 : code,
+        stopped: wasStopped,
+        ...job.meta,
+      });
+    });
+
+    try {
+      proc.stdin.write(JSON.stringify(config || {}));
+      proc.stdin.end();
+    } catch (err) {
+      sendToRenderer(
+        "store-auditor-log",
+        `[ERROR] Failed to send payload: ${err && err.message ? err.message : err}`
+      );
+    }
+
+    return { ok: true, pid: proc.pid };
+  });
+
+  ipcMain.on("stop-store-auditor", () => {
+    killJob("store-auditor");
+  });
+
+  // ── Lead Engine: Store Auditor (batch over leads)
+  ipcMain.handle("run-lead-auditor", async (_event, config = {}) => {
+    const scriptPath = path.join(
+      PROJECT_ROOT,
+      "sentivo_extractor",
+      "cli",
+      "lead_engine",
+      "auditor_cli.py"
+    );
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`auditor_cli.py not found: ${scriptPath}`);
+    }
+    ensurePython();
+    const job = jobs["lead-auditor"];
+    if (!job) throw new Error("Unknown job: lead-auditor");
+    if (job.proc || job.looping) {
+      throw new Error("A lead-auditor job is already running.");
+    }
+
+    const leads = Array.isArray(config.leads) ? config.leads : [];
+    const outputFolder = String(config.outputFolder || "").trim();
+    const mode = String(config.mode || "batch").trim() || "batch";
+    if (!leads.length) {
+      throw new Error("No leads to audit.");
+    }
+    if (!outputFolder) {
+      throw new Error("Output folder is required.");
+    }
+
+    job.stopped = false;
+    job.looping = true;
+    job.meta = {};
+
+    const env = { ...process.env };
+    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+    env.PYTHONUTF8 = "1";
+
+    const runOne = (lead) =>
+      new Promise((resolve) => {
+        if (job.stopped) {
+          resolve();
+          return;
+        }
+        const url = String((lead && (lead.website || lead.url)) || "").trim();
+        if (!url) {
+          sendToRenderer(
+            "lead-auditor-log",
+            `[WARNING] Skipping lead with no website: ${JSON.stringify(lead && lead.name ? lead.name : lead)}`
+          );
+          resolve();
+          return;
+        }
+
+        const payload = { url, mode, outputFolder };
+        sendToRenderer(
+          "lead-auditor-log",
+          `[INFO] Auditing: ${url}`
+        );
+
+        const proc = spawn(PYTHON_EXE, [scriptPath], {
+          cwd: PROJECT_ROOT,
+          env,
+          windowsHide: true,
+        });
+        job.proc = proc;
+
+        const emitLines = (stream) => {
+          const rl = readline.createInterface({
+            input: stream,
+            crlfDelay: Infinity,
+          });
+          rl.on("line", (line) => {
+            const text = String(line);
+            if (text.startsWith("<<<AUDIT_RESULT>>>")) {
+              try {
+                const result = JSON.parse(
+                  text.slice("<<<AUDIT_RESULT>>>".length)
+                );
+                sendToRenderer("lead-auditor-result", result);
+              } catch (_err) {
+                /* ignore parse errors */
+              }
+              return;
+            }
+            sendToRenderer("lead-auditor-log", text);
+          });
+        };
+        if (proc.stdout) emitLines(proc.stdout);
+        if (proc.stderr) emitLines(proc.stderr);
+
+        proc.on("error", (err) => {
+          sendToRenderer(
+            "lead-auditor-log",
+            `[ERROR] Failed to start Python: ${err.message}`
+          );
+          job.proc = null;
+          resolve();
+        });
+
+        proc.on("close", () => {
+          job.proc = null;
+          resolve();
+        });
+
+        try {
+          proc.stdin.write(JSON.stringify(payload));
+          proc.stdin.end();
+        } catch (err) {
+          sendToRenderer(
+            "lead-auditor-log",
+            `[ERROR] Failed to send payload: ${err && err.message ? err.message : err}`
+          );
+          try {
+            proc.kill();
+          } catch (_e) {
+            /* ignore */
+          }
+          job.proc = null;
+          resolve();
+        }
+      });
+
+    (async () => {
+      const total = leads.length;
+      let done = 0;
+      sendToRenderer("lead-auditor-progress", { done: 0, total });
+      for (const lead of leads) {
+        if (job.stopped) break;
+        await runOne(lead);
+        done += 1;
+        sendToRenderer("lead-auditor-progress", { done, total });
+      }
+      const wasStopped = job.stopped;
+      job.looping = false;
+      job.stopped = false;
+      job.proc = null;
+      sendToRenderer("lead-auditor-done", {
+        stopped: wasStopped,
+        done,
+        total,
+      });
+    })();
+
+    return { ok: true };
+  });
+
+  ipcMain.on("stop-lead-auditor", () => {
+    const job = jobs["lead-auditor"];
+    if (job) job.stopped = true;
+    killJob("lead-auditor");
+  });
+
+  // ── Lead Engine: Proposal Generator (batch over lead+audit pairs)
+  ipcMain.handle("run-proposal-generator", async (_event, config = {}) => {
+    const scriptPath = path.join(
+      PROJECT_ROOT,
+      "sentivo_extractor",
+      "cli",
+      "lead_engine",
+      "proposal_cli.py"
+    );
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`proposal_cli.py not found: ${scriptPath}`);
+    }
+    ensurePython();
+    const job = jobs["proposal-generator"];
+    if (!job) throw new Error("Unknown job: proposal-generator");
+    if (job.proc || job.looping) {
+      throw new Error("A proposal-generator job is already running.");
+    }
+
+    const leads = Array.isArray(config.leads) ? config.leads : [];
+    const auditResults = Array.isArray(config.auditResults)
+      ? config.auditResults
+      : [];
+    const location = String(config.location || "").trim();
+    const outputFolder = String(config.outputFolder || "").trim();
+    if (!auditResults.length && !leads.length) {
+      throw new Error("No audit results to generate proposals from.");
+    }
+    if (!outputFolder) {
+      throw new Error("Output folder is required.");
+    }
+
+    const normHost = (raw) => {
+      const s = String(raw || "")
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, "")
+        .replace(/^www\./, "");
+      return s.split("/")[0];
+    };
+
+    const pairs = [];
+    const usedAudits = new Set();
+    for (const lead of leads) {
+      const host = normHost(lead && (lead.website || lead.url));
+      let audit = null;
+      let auditIdx = -1;
+      for (let i = 0; i < auditResults.length; i++) {
+        if (usedAudits.has(i)) continue;
+        const a = auditResults[i] || {};
+        const aHost = normHost(a.domain || a.url);
+        if (host && aHost && (host === aHost || host.includes(aHost) || aHost.includes(host))) {
+          audit = a;
+          auditIdx = i;
+          break;
+        }
+      }
+      if (!audit && auditResults.length === 1 && leads.length === 1) {
+        audit = auditResults[0];
+        auditIdx = 0;
+      }
+      if (audit) {
+        if (auditIdx >= 0) usedAudits.add(auditIdx);
+        pairs.push({ lead: lead || {}, audit });
+      }
+    }
+    // Any unmatched audits still get a proposal with synthetic lead
+    for (let i = 0; i < auditResults.length; i++) {
+      if (usedAudits.has(i)) continue;
+      const a = auditResults[i] || {};
+      pairs.push({
+        lead: {
+          name: a.domain || a.url || "Store",
+          website: a.url || a.domain || "",
+        },
+        audit: a,
+      });
+    }
+
+    if (!pairs.length) {
+      throw new Error("Could not pair leads with audit results.");
+    }
+
+    job.stopped = false;
+    job.looping = true;
+    job.meta = {};
+
+    const env = { ...process.env };
+    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+    env.PYTHONUTF8 = "1";
+
+    const runOne = (pair) =>
+      new Promise((resolve) => {
+        if (job.stopped) {
+          resolve();
+          return;
+        }
+        const payload = {
+          lead: pair.lead || {},
+          audit: pair.audit || {},
+          location,
+          outputFolder,
+        };
+        const label =
+          (pair.lead && pair.lead.name) ||
+          (pair.audit && pair.audit.domain) ||
+          "store";
+        sendToRenderer("proposal-log", `[INFO] Generating proposal: ${label}`);
+
+        const proc = spawn(PYTHON_EXE, [scriptPath], {
+          cwd: PROJECT_ROOT,
+          env,
+          windowsHide: true,
+        });
+        job.proc = proc;
+
+        const emitLines = (stream) => {
+          const rl = readline.createInterface({
+            input: stream,
+            crlfDelay: Infinity,
+          });
+          rl.on("line", (line) => {
+            const text = String(line);
+            if (text.startsWith("<<<PROPOSAL_RESULT>>>")) {
+              try {
+                const result = JSON.parse(
+                  text.slice("<<<PROPOSAL_RESULT>>>".length)
+                );
+                sendToRenderer("proposal-result", result);
+              } catch (_err) {
+                /* ignore */
+              }
+              return;
+            }
+            sendToRenderer("proposal-log", text);
+          });
+        };
+        if (proc.stdout) emitLines(proc.stdout);
+        if (proc.stderr) emitLines(proc.stderr);
+
+        proc.on("error", (err) => {
+          sendToRenderer(
+            "proposal-log",
+            `[ERROR] Failed to start Python: ${err.message}`
+          );
+          job.proc = null;
+          resolve();
+        });
+
+        proc.on("close", () => {
+          job.proc = null;
+          resolve();
+        });
+
+        try {
+          proc.stdin.write(JSON.stringify(payload));
+          proc.stdin.end();
+        } catch (err) {
+          sendToRenderer(
+            "proposal-log",
+            `[ERROR] Failed to send payload: ${err && err.message ? err.message : err}`
+          );
+          try {
+            proc.kill();
+          } catch (_e) {
+            /* ignore */
+          }
+          job.proc = null;
+          resolve();
+        }
+      });
+
+    (async () => {
+      const total = pairs.length;
+      let done = 0;
+      sendToRenderer("proposal-progress", { done: 0, total });
+      for (const pair of pairs) {
+        if (job.stopped) break;
+        await runOne(pair);
+        done += 1;
+        sendToRenderer("proposal-progress", { done, total });
+      }
+      const wasStopped = job.stopped;
+      job.looping = false;
+      job.stopped = false;
+      job.proc = null;
+      sendToRenderer("proposal-done", {
+        stopped: wasStopped,
+        done,
+        total,
+      });
+    })();
+
+    return { ok: true };
+  });
+
+  ipcMain.on("stop-proposal-generator", () => {
+    const job = jobs["proposal-generator"];
+    if (job) job.stopped = true;
+    killJob("proposal-generator");
+  });
+
+  // ── Lead Engine: Outreach Engine
+  function outreachScriptPath() {
+    return path.join(
+      PROJECT_ROOT,
+      "sentivo_extractor",
+      "cli",
+      "lead_engine",
+      "outreach_cli.py"
+    );
+  }
+
+  function spawnOutreachArgs(args) {
+    return new Promise((resolve, reject) => {
+      const scriptPath = outreachScriptPath();
+      if (!fs.existsSync(scriptPath)) {
+        reject(new Error(`outreach_cli.py not found: ${scriptPath}`));
+        return;
+      }
+      ensurePython();
+      const env = { ...process.env };
+      env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+      env.PYTHONUTF8 = "1";
+
+      sendToRenderer(
+        "outreach-log",
+        `[INFO] CMD: ${PYTHON_EXE} ${scriptPath} ${args.join(" ")}`
+      );
+
+      const proc = spawn(PYTHON_EXE, [scriptPath, ...args], {
+        cwd: PROJECT_ROOT,
+        env,
+        windowsHide: true,
+      });
+
+      let resultPayload = null;
+      const emitLines = (stream) => {
+        const rl = readline.createInterface({
+          input: stream,
+          crlfDelay: Infinity,
+        });
+        rl.on("line", (line) => {
+          const text = String(line);
+          if (text.startsWith("<<<OUTREACH_RESULT>>>")) {
+            try {
+              resultPayload = JSON.parse(
+                text.slice("<<<OUTREACH_RESULT>>>".length)
+              );
+              sendToRenderer("outreach-result", resultPayload);
+            } catch (_err) {
+              /* ignore */
+            }
+            return;
+          }
+          sendToRenderer("outreach-log", text);
+        });
+      };
+      if (proc.stdout) emitLines(proc.stdout);
+      if (proc.stderr) emitLines(proc.stderr);
+
+      proc.on("error", (err) => {
+        sendToRenderer(
+          "outreach-log",
+          `[ERROR] Failed to start Python: ${err.message}`
+        );
+        reject(err);
+      });
+
+      proc.on("close", (code) => {
+        if (code && code !== 0 && !resultPayload) {
+          reject(new Error(`Outreach process exited with code ${code}`));
+          return;
+        }
+        resolve(resultPayload || { ok: true, code });
+      });
+    });
+  }
+
+  ipcMain.handle("outreach:add", async (_event, config = {}) => {
+    const brand = String(config.brandName || config.brand || "").trim();
+    const email = String(config.email || config.recipientEmail || "").trim();
+    const proposal = String(config.proposalPdfPath || config.proposal || "").trim();
+    const region = String(config.region || "").trim();
+    const issues = Array.isArray(config.issues)
+      ? config.issues.join(",")
+      : String(config.issues || "").trim();
+    if (!brand || !email) {
+      throw new Error("Brand name and recipient email are required.");
+    }
+    return spawnOutreachArgs([
+      "add",
+      "--brand",
+      brand,
+      "--email",
+      email,
+      "--proposal",
+      proposal,
+      "--issues",
+      issues,
+      "--region",
+      region,
+    ]);
+  });
+
+  ipcMain.handle("outreach:status", async () => spawnOutreachArgs(["status"]));
+
+  ipcMain.handle("outreach:process", async () => spawnOutreachArgs(["process"]));
+
+  ipcMain.handle("outreach:pause", async (_event, payload = {}) => {
+    const id = Number(payload.id || payload);
+    if (!id) throw new Error("Lead id is required.");
+    return spawnOutreachArgs(["pause", "--id", String(id)]);
+  });
+
+  ipcMain.handle("outreach:resume", async (_event, payload = {}) => {
+    const id = Number(payload.id || payload);
+    if (!id) throw new Error("Lead id is required.");
+    return spawnOutreachArgs(["resume", "--id", String(id)]);
+  });
+
+  ipcMain.handle("outreach:start-scheduler", async () => {
+    const scriptPath = outreachScriptPath();
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`outreach_cli.py not found: ${scriptPath}`);
+    }
+    ensurePython();
+    const job = jobs.outreach;
+    if (!job) throw new Error("Unknown job: outreach");
+    if (job.proc) throw new Error("Outreach scheduler is already running.");
+
+    const env = { ...process.env };
+    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+    env.PYTHONUTF8 = "1";
+
+    job.stopped = false;
+    job.meta = {};
+
+    sendToRenderer(
+      "outreach-log",
+      `[INFO] Starting outreach scheduler: ${PYTHON_EXE} ${scriptPath} start`
+    );
+
+    const proc = spawn(PYTHON_EXE, [scriptPath, "start"], {
+      cwd: PROJECT_ROOT,
+      env,
+      windowsHide: true,
+    });
+    job.proc = proc;
+
+    const emitLines = (stream) => {
+      const rl = readline.createInterface({
+        input: stream,
+        crlfDelay: Infinity,
+      });
+      rl.on("line", (line) => {
+        sendToRenderer("outreach-log", String(line));
+      });
+    };
+    if (proc.stdout) emitLines(proc.stdout);
+    if (proc.stderr) emitLines(proc.stderr);
+
+    proc.on("error", (err) => {
+      sendToRenderer(
+        "outreach-log",
+        `[ERROR] Scheduler failed to start: ${err.message}`
+      );
+      job.proc = null;
+      sendToRenderer("outreach-scheduler-done", {
+        code: -1,
+        stopped: false,
+        error: err.message,
+      });
+    });
+
+    proc.on("close", (code) => {
+      const wasStopped = job.stopped;
+      job.proc = null;
+      job.stopped = false;
+      sendToRenderer("outreach-scheduler-done", {
+        code: code == null ? -1 : code,
+        stopped: wasStopped,
+      });
+    });
+
+    sendToRenderer("outreach-scheduler-started", { ok: true, pid: proc.pid });
+    return { ok: true, pid: proc.pid };
+  });
+
+  ipcMain.on("outreach:stop-scheduler", () => {
+    const job = jobs.outreach;
+    if (job) job.stopped = true;
+    killJob("outreach");
+  });
+
+  // ── Documents (letterhead / experience letter / stamp)
+  function spawnDocumentsJob(scriptRelParts, config) {
+    const scriptPath = path.join(PROJECT_ROOT, ...scriptRelParts);
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`Script not found: ${scriptPath}`);
+    }
+    ensurePython();
+    const job = jobs.documents;
+    if (!job) throw new Error("Unknown job: documents");
+    if (job.proc) throw new Error("A documents job is already running.");
+
+    const env = { ...process.env };
+    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+    env.PYTHONUTF8 = "1";
+
+    job.stopped = false;
+    job.meta = {};
+
+    sendToRenderer("documents-log", `[INFO] CMD: ${PYTHON_EXE} ${scriptPath}`);
+
+    const proc = spawn(PYTHON_EXE, [scriptPath], {
+      cwd: PROJECT_ROOT,
+      env,
+      windowsHide: true,
+    });
+    job.proc = proc;
+
+    const emitLines = (stream) => {
+      const rl = readline.createInterface({
+        input: stream,
+        crlfDelay: Infinity,
+      });
+      rl.on("line", (line) => {
+        const text = String(line);
+        if (text.startsWith("<<<RESULT>>>")) {
+          try {
+            const result = JSON.parse(text.slice("<<<RESULT>>>".length));
+            job.meta.result = result;
+            sendToRenderer("documents-result", result);
+          } catch (_err) {
+            /* ignore */
+          }
+          return;
+        }
+        sendToRenderer("documents-log", text);
+      });
+    };
+    if (proc.stdout) emitLines(proc.stdout);
+    if (proc.stderr) emitLines(proc.stderr);
+
+    proc.on("error", (err) => {
+      sendToRenderer("documents-log", `[ERROR] Failed to start Python: ${err.message}`);
+      job.proc = null;
+      sendToRenderer("documents-error", { message: err.message });
+    });
+
+    proc.on("close", (code) => {
+      const wasStopped = job.stopped;
+      job.proc = null;
+      job.stopped = false;
+      if (!wasStopped && code && code !== 0 && !job.meta.result) {
+        sendToRenderer("documents-error", {
+          message: `Documents process exited with code ${code}`,
+        });
+      }
+    });
+
+    try {
+      proc.stdin.write(JSON.stringify(config || {}));
+      proc.stdin.end();
+    } catch (err) {
+      sendToRenderer(
+        "documents-log",
+        `[ERROR] Failed to send payload: ${err && err.message ? err.message : err}`
+      );
+      sendToRenderer("documents-error", {
+        message: err && err.message ? err.message : String(err),
+      });
+    }
+
+    return { ok: true, pid: proc.pid };
+  }
+
+  ipcMain.handle("documents:letterhead", async (_event, config = {}) =>
+    spawnDocumentsJob(
+      ["sentivo_extractor", "cli", "documents", "letterhead_cli.py"],
+      config
+    )
+  );
+
+  ipcMain.handle("documents:experience-letter", async (_event, config = {}) =>
+    spawnDocumentsJob(
+      ["sentivo_extractor", "cli", "documents", "experience_letter_cli.py"],
+      config
+    )
+  );
+
+  ipcMain.handle("documents:stamp", async (_event, config = {}) =>
+    spawnDocumentsJob(
+      ["sentivo_extractor", "cli", "documents", "stamp_cli.py"],
+      config
+    )
+  );
+
+  ipcMain.on("documents:stop", () => {
+    killJob("documents");
+  });
 }
 
 app.whenReady().then(() => {
@@ -1137,4 +2029,9 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
     app.quit();
   }
+});
+
+app.on("will-quit", () => {
+  const { globalShortcut } = require("electron");
+  globalShortcut.unregisterAll();
 });

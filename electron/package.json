@@ -4,6 +4,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "dev": "set NODE_ENV=development && electron .",
     "build": "electron-builder --win",
     "dist": "electron-builder --win --publish always"
   },
@@ -12,7 +13,8 @@
   },
   "devDependencies": {
     "electron": "^44.7.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "electron-reload": "^2.0.0-alpha.1"
   },
   "build": {
     "appId": "com.sentivo.tools",

@@ -1,0 +1,814 @@
+<style>
+  .le-tabs {
+    display: flex;
+    gap: 8px;
+    margin-top: 18px;
+    flex-wrap: wrap;
+  }
+
+  .le-tab-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    height: 40px;
+    padding: 0 14px;
+    border-radius: 8px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    transition: background 180ms ease, color 180ms ease, border-color 180ms ease, opacity 180ms ease;
+    white-space: nowrap;
+  }
+
+  .le-tab-btn:hover:not(:disabled):not(.active) {
+    background: #F5F5F5;
+    color: var(--heading);
+    border-color: #C9C4BC;
+  }
+
+  .le-tab-btn.active {
+    background: #8B1A2E;
+    border-color: #8B1A2E;
+    color: #fff;
+    font-weight: 700;
+  }
+
+  .le-tab-btn.done {
+    background: #0D1B2A;
+    border-color: #0D1B2A;
+    color: #fff;
+  }
+
+  .le-tab-btn.done .le-step-num {
+    background: rgba(255, 255, 255, 0.2);
+    color: #fff;
+  }
+
+  .le-tab-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .le-step-num {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: #E8E4DF;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 22px;
+    transition: background 180ms ease, color 180ms ease;
+  }
+
+  .le-tab-btn.active .le-step-num {
+    background: rgba(255, 255, 255, 0.22);
+    color: #fff;
+  }
+
+  .le-panels {
+    margin-top: 4px;
+  }
+
+  .le-panel { display: none; }
+  .le-panel.active { display: block; }
+
+  .le-panel .card-title {
+    border-left: 3px solid #8B1A2E;
+    padding-left: 10px;
+    margin-left: 0;
+  }
+
+  .le-panel .btn-primary {
+    background: #8B1A2E;
+    border-color: #8B1A2E;
+  }
+
+  .le-panel .btn-primary:hover:not(:disabled) {
+    background: #A02138;
+    border-color: #A02138;
+  }
+
+  .le-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .le-timer-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    background: #F5F5F5;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 4px 12px;
+    min-width: 80px;
+    justify-content: center;
+  }
+
+  .le-timer-badge.running {
+    color: var(--success);
+    border-color: var(--success);
+  }
+
+  .le-status-row {
+    display: flex;
+    align-items: stretch;
+    gap: 10px;
+    margin: 14px 0 16px;
+    flex-wrap: wrap;
+  }
+
+  .le-stat-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 120px;
+    flex: 1;
+    max-width: 200px;
+    padding: 10px 14px;
+    background: #F5F5F5;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+
+  .le-status-label {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+  }
+
+  .le-status-val {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--heading);
+    line-height: 1.2;
+  }
+
+  .le-panel .progress-track {
+    height: 8px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: #E8E4DF;
+  }
+
+  .le-panel .progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: #8B1A2E;
+    transition: width 280ms ease;
+  }
+
+  .le-panel .log {
+    font-family: ui-monospace, Consolas, "Courier New", monospace;
+    font-size: 12px;
+    line-height: 1.6;
+    padding: 12px 14px;
+  }
+
+  .le-table-wrap {
+    margin-top: 12px;
+    max-height: 420px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: #fff;
+  }
+
+  .le-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    table-layout: fixed;
+  }
+
+  .le-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #F5F5F5;
+    color: var(--heading);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    text-align: left;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .le-table tbody td {
+    padding: 10px 14px;
+    font-size: 13px;
+    color: var(--text);
+    border-bottom: 1px solid #EEEBE6;
+    vertical-align: middle;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .le-table tbody tr:nth-child(even) td {
+    background: #F9FAFB;
+  }
+
+  .le-table tbody tr:nth-child(odd) td {
+    background: #fff;
+  }
+
+  .le-table tbody tr:hover td {
+    background: #F3E6EA;
+  }
+
+  .le-table .le-cell-center {
+    text-align: center;
+  }
+
+  .le-table .le-truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .le-table a.link {
+    color: #8B1A2E;
+    text-decoration: none;
+    font-weight: 600;
+  }
+
+  .le-table a.link:hover {
+    text-decoration: underline;
+  }
+
+  .le-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+
+  .le-badge-yes {
+    background: rgba(46, 125, 50, 0.12);
+    color: #2E7D32;
+  }
+
+  .le-badge-no {
+    background: #ECEFF1;
+    color: #607D8B;
+  }
+
+  .le-badge-score {
+    color: #fff;
+    min-width: 52px;
+  }
+
+  .le-badge-score.red { background: #C62828; }
+  .le-badge-score.orange { background: #E65100; }
+  .le-badge-score.green { background: #2E7D32; }
+  .le-badge-score.gray { background: #78909C; }
+
+  .le-badge-status {
+    color: #fff;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .le-badge-status.green { background: #2E7D32; }
+  .le-badge-status.blue { background: #1565C0; }
+  .le-badge-status.orange { background: #E65100; }
+  .le-badge-status.red { background: #C62828; }
+
+  .le-issues-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: #C62828;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .le-issues-zero {
+    color: var(--text-secondary);
+    font-weight: 600;
+  }
+
+  .le-theme-text {
+    color: var(--text-secondary);
+  }
+
+  .le-rating {
+    font-weight: 700;
+  }
+
+  .le-rating.green { color: #2E7D32; }
+  .le-rating.orange { color: #E65100; }
+  .le-rating.red { color: #C62828; }
+
+  .le-actions {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    white-space: nowrap;
+  }
+
+  .le-btn-compact {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--heading);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 5px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    line-height: 1.2;
+  }
+
+  .le-btn-compact:hover {
+    border-color: #8B1A2E;
+    color: #8B1A2E;
+    background: #FBF5F6;
+  }
+
+  .le-empty {
+    text-align: center;
+    padding: 28px 16px;
+    color: var(--text-secondary);
+    font-size: 13px;
+  }
+
+  .le-empty::before {
+    content: "◇";
+    display: block;
+    font-size: 22px;
+    margin-bottom: 8px;
+    color: #C9C4BC;
+  }
+
+  .le-region {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+</style>
+
+<header>
+  <h1 class="page-title">Lead Engine</h1>
+  <p class="page-subtitle">Find Shopify store owners, audit their stores, and send personalised outreach</p>
+</header>
+
+<div class="le-tabs">
+  <button class="le-tab-btn active" type="button" data-le-step="finder">
+    <span class="le-step-num">1</span> Lead Finder
+  </button>
+  <button class="le-tab-btn" type="button" data-le-step="auditor" disabled>
+    <span class="le-step-num">2</span> Store Auditor
+  </button>
+  <button class="le-tab-btn" type="button" data-le-step="proposal" disabled>
+    <span class="le-step-num">3</span> Proposal Generator
+  </button>
+  <button class="le-tab-btn" type="button" data-le-step="outreach" disabled>
+    <span class="le-step-num">4</span> Outreach Engine
+  </button>
+  <button class="le-tab-btn" type="button" data-le-step="crm" disabled>
+    <span class="le-step-num">5</span> CRM
+  </button>
+  <button class="le-tab-btn" type="button" data-le-step="retention" disabled>
+    <span class="le-step-num">6</span> Retention Monitor
+  </button>
+  <button class="le-tab-btn" type="button" data-le-step="inbound" disabled>
+    <span class="le-step-num">7</span> Inbound Trap
+  </button>
+</div>
+
+<div class="le-panels">
+
+    <!-- STEP 1: Lead Finder -->
+    <div class="le-panel active" id="le-panel-finder">
+      <section class="card">
+        <div class="le-card-header">
+          <div>
+            <h2 class="card-title">Lead Finder</h2>
+            <p class="card-caption">Search for Shopify store owners by industry and location</p>
+          </div>
+          <span class="le-timer-badge" id="le-finder-timer">00:00</span>
+        </div>
+
+        <div class="le-status-row">
+          <div class="le-stat-card">
+            <span class="le-status-label">Status</span>
+            <span class="le-status-val" id="le-finder-status">Idle</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Leads Found</span>
+            <span class="le-status-val" id="le-finder-count">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Shopify Detected</span>
+            <span class="le-status-val" id="le-finder-shopify">0</span>
+          </div>
+        </div>
+
+        <label class="field-label" for="le-industry">Industry / Niche</label>
+        <input class="input" id="le-industry" type="text" placeholder="e.g. clothing store, pet supplies, gym equipment" />
+
+        <label class="field-label" for="le-location">Location</label>
+        <input class="input" id="le-location" type="text" placeholder="e.g. London UK, New York USA, Sydney Australia" />
+
+        <label class="field-label" for="le-lead-limit">Max Leads</label>
+        <input class="input" id="le-lead-limit" type="number" value="50" min="1" max="500" placeholder="50" />
+
+        <label class="field-label" for="le-output-folder">Output Folder</label>
+        <div class="row">
+          <input class="input" id="le-output-folder" type="text" placeholder="Select output folder…" />
+          <button class="btn-outline fixed" type="button" id="le-browse-output">Browse</button>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn-primary" type="button" id="le-finder-run">Find Leads →</button>
+          <button class="btn-stop" type="button" id="le-finder-stop" disabled>Stop →</button>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress-meta">
+            <span id="le-finder-progress-label">Idle</span>
+            <span id="le-finder-progress-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="le-finder-progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="log" id="le-finder-log">
+          <span class="log-line">Ready. Enter industry and location, then click Find Leads.</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Results</h2>
+        <p class="card-caption">Shopify stores found — review before proceeding to audit</p>
+        <div class="le-table-wrap">
+          <table class="le-table" id="le-finder-table">
+            <colgroup>
+              <col style="width:28%" />
+              <col style="width:24%" />
+              <col style="width:12%" />
+              <col style="width:24%" />
+              <col style="width:12%" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Business Name</th>
+                <th>Website</th>
+                <th class="le-cell-center">Shopify</th>
+                <th>Email</th>
+                <th class="le-cell-center">Score</th>
+              </tr>
+            </thead>
+            <tbody id="le-finder-tbody"></tbody>
+          </table>
+        </div>
+        <div class="empty-row le-empty" id="le-finder-empty">No leads yet. Run the finder first.</div>
+        <div class="btn-row" style="margin-top:16px">
+          <button class="btn-primary" type="button" id="le-finder-next" disabled>Proceed to Store Auditor →</button>
+          <button class="btn-outline" type="button" id="le-finder-export" disabled>Export CSV →</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- STEP 2: Store Auditor -->
+    <div class="le-panel" id="le-panel-auditor">
+      <section class="card">
+        <div class="le-card-header">
+          <div>
+            <h2 class="card-title">Store Auditor</h2>
+            <p class="card-caption">Audit each Shopify store for speed, apps, theme, and issues</p>
+          </div>
+          <span class="le-timer-badge" id="le-auditor-timer">00:00</span>
+        </div>
+
+        <div class="le-status-row">
+          <div class="le-stat-card">
+            <span class="le-status-label">Status</span>
+            <span class="le-status-val" id="le-auditor-status">Idle</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Audited</span>
+            <span class="le-status-val" id="le-auditor-count">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Remaining</span>
+            <span class="le-status-val" id="le-auditor-remaining">0</span>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn-primary" type="button" id="le-auditor-run">Start Auditing →</button>
+          <button class="btn-stop" type="button" id="le-auditor-stop" disabled>Stop →</button>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress-meta">
+            <span id="le-auditor-progress-label">Idle</span>
+            <span id="le-auditor-progress-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="le-auditor-progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="log" id="le-auditor-log">
+          <span class="log-line">Waiting for leads from Step 1.</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Audit Results</h2>
+        <p class="card-caption">Speed scores, theme, and issues per store</p>
+        <div class="le-table-wrap">
+          <table class="le-table" id="le-auditor-table">
+            <colgroup>
+              <col style="width:24%" />
+              <col style="width:16%" />
+              <col style="width:30%" />
+              <col style="width:12%" />
+              <col style="width:18%" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Store</th>
+                <th class="le-cell-center">PageSpeed</th>
+                <th>Theme</th>
+                <th class="le-cell-center">Issues</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="le-auditor-tbody"></tbody>
+          </table>
+        </div>
+        <div class="empty-row le-empty" id="le-auditor-empty">No audits yet.</div>
+        <button class="btn-primary mt-16" type="button" id="le-auditor-next" disabled>Proceed to Proposal Generator →</button>
+      </section>
+    </div>
+
+    <!-- STEP 3: Proposal Generator -->
+    <div class="le-panel" id="le-panel-proposal">
+      <section class="card">
+        <div class="le-card-header">
+          <div>
+            <h2 class="card-title">Proposal Generator</h2>
+            <p class="card-caption">Auto-generate a PDF proposal for each store using audit data</p>
+          </div>
+          <span class="le-timer-badge" id="le-proposal-timer">00:00</span>
+        </div>
+
+        <div class="le-status-row">
+          <div class="le-stat-card">
+            <span class="le-status-label">Status</span>
+            <span class="le-status-val" id="le-proposal-status">Idle</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Generated</span>
+            <span class="le-status-val" id="le-proposal-count">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Remaining</span>
+            <span class="le-status-val" id="le-proposal-remaining">0</span>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn-primary" type="button" id="le-proposal-run">Generate Proposals →</button>
+          <button class="btn-stop" type="button" id="le-proposal-stop" disabled>Stop →</button>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress-meta">
+            <span id="le-proposal-progress-label">Idle</span>
+            <span id="le-proposal-progress-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="le-proposal-progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="log" id="le-proposal-log">
+          <span class="log-line">Waiting for audit data from Step 2.</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Proposals</h2>
+        <p class="card-caption">Region-aware proposals with quality rating</p>
+        <div class="le-table-wrap">
+          <table class="le-table" id="le-proposal-table">
+            <colgroup>
+              <col style="width:22%" />
+              <col style="width:14%" />
+              <col style="width:12%" />
+              <col style="width:30%" />
+              <col style="width:22%" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Store</th>
+                <th>Region</th>
+                <th class="le-cell-center">Rating</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="le-proposal-tbody"></tbody>
+          </table>
+        </div>
+        <div class="empty-row le-empty" id="le-proposal-empty">No proposals yet.</div>
+        <button class="btn-primary mt-16" type="button" id="le-proposal-next" disabled>Proceed to Outreach Engine →</button>
+      </section>
+    </div>
+
+    <!-- STEP 4: Outreach Engine -->
+    <div class="le-panel" id="le-panel-outreach">
+      <section class="card">
+        <div class="le-card-header">
+          <div>
+            <h2 class="card-title">Outreach Engine</h2>
+            <p class="card-caption">5-email Zoho sequence — Day 1, 3, 6, 10, 15</p>
+          </div>
+          <span class="le-timer-badge" id="le-outreach-timer">00:00</span>
+        </div>
+
+        <div class="le-status-row">
+          <div class="le-stat-card">
+            <span class="le-status-label">Scheduler</span>
+            <span class="le-status-val" id="le-outreach-status">Idle</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">In Queue</span>
+            <span class="le-status-val" id="le-outreach-queued">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Sent</span>
+            <span class="le-status-val" id="le-outreach-sent">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Failed</span>
+            <span class="le-status-val" id="le-outreach-failed">0</span>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn-primary" type="button" id="le-outreach-start">Start Scheduler →</button>
+          <button class="btn-stop" type="button" id="le-outreach-stop" disabled>Stop →</button>
+          <button class="btn-outline" type="button" id="le-outreach-refresh">Refresh Queue →</button>
+        </div>
+
+        <div class="log" id="le-outreach-log">
+          <span class="log-line">Add leads from Proposal Results, then start the scheduler.</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Outreach Queue</h2>
+        <p class="card-caption">Brand sequence status — ✅ sent · ⏳ pending · ❌ failed</p>
+        <div class="le-table-wrap">
+          <table class="le-table" id="le-outreach-table">
+            <colgroup>
+              <col style="width:16%" />
+              <col style="width:18%" />
+              <col style="width:8%" />
+              <col style="width:8%" />
+              <col style="width:8%" />
+              <col style="width:8%" />
+              <col style="width:8%" />
+              <col style="width:10%" />
+              <col style="width:16%" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Brand</th>
+                <th>Email</th>
+                <th class="le-cell-center">E1</th>
+                <th class="le-cell-center">E2</th>
+                <th class="le-cell-center">E3</th>
+                <th class="le-cell-center">E4</th>
+                <th class="le-cell-center">E5</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="le-outreach-tbody"></tbody>
+          </table>
+        </div>
+        <div class="empty-row le-empty" id="le-outreach-empty">No leads in outreach queue yet.</div>
+        <button class="btn-primary mt-16" type="button" id="le-outreach-next" disabled>Proceed to CRM →</button>
+      </section>
+    </div>
+
+    <!-- STEP 5: CRM -->
+    <div class="le-panel" id="le-panel-crm">
+      <section class="card">
+        <h2 class="card-title">CRM</h2>
+        <p class="card-caption">Track every lead from first contact to closed deal</p>
+        <div class="le-table-wrap">
+          <table class="le-table" id="le-crm-table">
+            <thead>
+              <tr>
+                <th>Store</th>
+                <th>Contact</th>
+                <th>Status</th>
+                <th>Deal Value</th>
+                <th>Last Contact</th>
+                <th>Follow-up</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="le-crm-tbody"></tbody>
+          </table>
+        </div>
+        <div class="empty-row le-empty" id="le-crm-empty">No leads in CRM yet.</div>
+      </section>
+    </div>
+
+    <!-- STEP 6: Retention Monitor -->
+    <div class="le-panel" id="le-panel-retention">
+      <section class="card">
+        <div class="le-card-header">
+          <div>
+            <h2 class="card-title">Retention Monitor</h2>
+            <p class="card-caption">Auto-audit existing clients monthly and alert on score drops</p>
+          </div>
+          <span class="le-timer-badge" id="le-retention-timer">00:00</span>
+        </div>
+
+        <div class="le-status-row">
+          <div class="le-stat-card">
+            <span class="le-status-label">Status</span>
+            <span class="le-status-val" id="le-retention-status">Idle</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Clients Monitored</span>
+            <span class="le-status-val" id="le-retention-count">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Alerts</span>
+            <span class="le-status-val" id="le-retention-alerts">0</span>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn-primary" type="button" id="le-retention-run">Run Monitor →</button>
+          <button class="btn-stop" type="button" id="le-retention-stop" disabled>Stop →</button>
+        </div>
+
+        <div class="log" id="le-retention-log">
+          <span class="log-line">Add closed clients to CRM first, then run the monitor.</span>
+        </div>
+      </section>
+    </div>
+
+    <!-- STEP 7: Inbound Trap -->
+    <div class="le-panel" id="le-panel-inbound">
+      <section class="card">
+        <h2 class="card-title">Inbound Trap</h2>
+        <p class="card-caption">Free public audit page — leads come to you automatically</p>
+        <div class="result-row"><span>Status</span><strong id="le-inbound-status">Not configured</strong></div>
+        <div class="result-row"><span>Leads Captured</span><strong id="le-inbound-leads">0</strong></div>
+        <div class="result-row"><span>Public URL</span><strong id="le-inbound-url">—</strong></div>
+        <label class="field-label" for="le-inbound-domain">Your Website Domain</label>
+        <input class="input" id="le-inbound-domain" type="text" placeholder="https://sentivo.co.uk" />
+        <div class="btn-row">
+          <button class="btn-primary" type="button" id="le-inbound-setup">Setup Inbound Page →</button>
+          <button class="btn-outline" type="button" id="le-inbound-view">View Captured Leads →</button>
+        </div>
+        <p class="card-caption mt-12">The inbound trap embeds a free audit widget on your website. Visitors enter their Shopify URL, get a basic report, and their contact is captured automatically into your CRM.</p>
+      </section>
+    </div>
+
+</div>

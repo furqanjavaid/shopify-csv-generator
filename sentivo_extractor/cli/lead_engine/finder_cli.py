@@ -1,0 +1,692 @@
+"""
+Lead Engine — Lead Finder CLI
+Uses Playwright to scrape Google Maps for businesses,
+detects Shopify stores, extracts emails.
+Supports CAPTCHA pause — sends special signal to Electron
+so user can solve manually, then continues.
+"""
+import json
+import sys
+import time
+import re
+import csv
+import os
+import requests
+from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
+
+
+# ─── Signals to Electron ─────────────────────────────────────────
+def log(msg):
+    print(msg, flush=True)
+
+def signal_captcha():
+    """Tell Electron to show CAPTCHA pause UI"""
+    print("<<<CAPTCHA>>>", flush=True)
+
+def signal_continue():
+    """Tell Electron CAPTCHA is done"""
+    print("<<<CAPTCHA_DONE>>>", flush=True)
+
+
+# ─── Shopify Detection ───────────────────────────────────────────
+def is_shopify(html_text):
+    signals = [
+        "cdn.shopify.com",
+        "Shopify.theme",
+        "shopify-section",
+        "myshopify.com",
+        "/cdn/shop/",
+        "shopify-payment-button",
+    ]
+    return any(s in html_text for s in signals)
+
+
+# ─── Email Extraction ────────────────────────────────────────────
+def extract_email(html_text):
+    """Extract email from HTML — tries raw text, parsed text, 
+    mailto links, and JSON-LD."""
+    import json as _json
+
+    blocked = {
+        "@sentry.io", "@example.com", "@schema.org",
+        "@w3.org", "@jquery.com", "@google.com",
+        "@googletagmanager", "@facebook.com", "@apple.com",
+        "@amazon.com", "@cloudflare.com"
+    }
+
+    def is_clean(e):
+        return (
+            not any(b in e.lower() for b in blocked)
+            and not e.endswith(".png")
+            and not e.endswith(".jpg")
+            and not e.endswith(".css")
+            and not e.endswith(".js")
+            and "%" not in e
+            and len(e) < 80
+        )
+
+    email_pattern = re.compile(
+        r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}"
+    )
+
+    # Method 1: mailto: href links (most reliable)
+    try:
+        soup = BeautifulSoup(html_text, "html.parser")
+        for a in soup.find_all("a", href=True):
+            href = a["href"]
+            if href.startswith("mailto:"):
+                email = href[7:].split("?")[0].strip()
+                if email and is_clean(email):
+                    return email
+    except Exception:
+        pass
+
+    # Method 2: JSON-LD structured data
+    try:
+        soup = BeautifulSoup(html_text, "html.parser")
+        for script in soup.find_all("script", type="application/ld+json"):
+            try:
+                data = _json.loads(script.string or "")
+                # Handle both dict and list
+                items = data if isinstance(data, list) else [data]
+                for item in items:
+                    if isinstance(item, dict):
+                        email = item.get("email", "")
+                        if email and is_clean(email):
+                            return email
+                        # Check nested contactPoint
+                        cp = item.get("contactPoint", {})
+                        if isinstance(cp, dict):
+                            email = cp.get("email", "")
+                            if email and is_clean(email):
+                                return email
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    # Method 3: Plain text from BeautifulSoup (catches emails in plain text)
+    try:
+        soup = BeautifulSoup(html_text, "html.parser")
+        plain_text = soup.get_text(separator=" ")
+        emails = email_pattern.findall(plain_text)
+        clean = [e for e in emails if is_clean(e)]
+        if clean:
+            return clean[0]
+    except Exception:
+        pass
+
+    # Method 4: Raw regex on full HTML (fallback)
+    emails = email_pattern.findall(html_text)
+    clean = [e for e in emails if is_clean(e)]
+    return clean[0] if clean else ""
+
+
+def get_contact_email(base_url, session):
+    for path in ["/contact", "/contact-us", "/pages/contact"]:
+        try:
+            r = session.get(
+                base_url.rstrip("/") + path,
+                timeout=8
+            )
+            if r.status_code == 200:
+                email = extract_email(r.text)
+                if email:
+                    return email
+        except Exception:
+            pass
+    return ""
+
+
+def extract_phone_from_html(html_text):
+    """Extract phone number from website HTML."""
+    # Look for tel: links first (most reliable)
+    tel_links = re.findall(r'tel:([\+\d\s\-\(\)]{7,20})', html_text)
+    if tel_links:
+        return tel_links[0].strip()
+
+    # Look for common UK/international phone patterns
+    phones = re.findall(
+        r'(?:(?:\+44|0044|0)[\s\-]?(?:\d[\s\-]?){9,10}|'
+        r'\+1[\s\-]?\(?\d{3}\)?[\s\-]?\d{3}[\s\-]?\d{4}|'
+        r'\+\d{1,3}[\s\-]?\d{6,14})',
+        html_text
+    )
+    blocked_patterns = ['0000000', '1234567', '9999999']
+    clean = [
+        p.strip() for p in phones
+        if not any(b in p for b in blocked_patterns)
+        and len(p.strip()) >= 7
+    ]
+    return clean[0] if clean else ""
+
+
+def extract_socials_from_html(html_text):
+    """Extract social media links from website HTML."""
+    socials = {}
+
+    patterns = {
+        "instagram": r'instagram\.com/([A-Za-z0-9_.]+)',
+        "facebook":  r'facebook\.com/([A-Za-z0-9_.]+)',
+        "twitter":   r'(?:twitter|x)\.com/([A-Za-z0-9_]+)',
+        "tiktok":    r'tiktok\.com/@([A-Za-z0-9_.]+)',
+        "linkedin":  r'linkedin\.com/(?:company|in)/([A-Za-z0-9_\-]+)',
+    }
+
+    blocked = ['sharer', 'share', 'intent', 'dialog', 'login',
+               'home', 'platform', 'plugins', 'widgets']
+
+    for platform, pattern in patterns.items():
+        matches = re.findall(pattern, html_text, re.IGNORECASE)
+        clean = [m for m in matches if not any(b in m.lower() for b in blocked)]
+        if clean:
+            socials[platform] = clean[0]
+
+    return socials
+
+
+def deep_scrape_contact(base_url, session):
+    """
+    Pass 3 — scrape contact/about pages for missing data.
+    Returns dict with email, phone, whatsapp, socials.
+    """
+    result = {"email": "", "phone": "", "whatsapp": "", "socials": {}}
+
+    pages_to_try = [
+        "/contact", "/contact-us", "/pages/contact",
+        "/about", "/about-us", "/pages/about",
+        "/pages/contact-us", "/get-in-touch"
+    ]
+
+    for path in pages_to_try:
+        try:
+            r = session.get(
+                base_url.rstrip("/") + path,
+                timeout=8
+            )
+            if r.status_code != 200:
+                continue
+
+            html = r.text
+
+            if not result["email"]:
+                result["email"] = extract_email(html)
+
+            if not result["phone"]:
+                result["phone"] = extract_phone_from_html(html)
+
+            # WhatsApp detection
+            if not result["whatsapp"]:
+                wa_matches = re.findall(
+                    r'wa\.me/(\d{7,15})|'
+                    r'whatsapp.*?(\+?[\d\s\-]{7,15})',
+                    html, re.IGNORECASE
+                )
+                for match in wa_matches:
+                    wa_num = match[0] or match[1]
+                    if wa_num:
+                        result["whatsapp"] = wa_num.strip()
+                        break
+
+            # Socials
+            if not result["socials"]:
+                result["socials"] = extract_socials_from_html(html)
+
+            # Stop early if we have everything
+            if result["email"] and result["phone"]:
+                break
+
+        except Exception:
+            continue
+
+    return result
+
+
+# ─── Lead Scoring ────────────────────────────────────────────────
+def score_lead(has_shopify, has_email, has_phone, has_website, rating, reviews):
+    score = 0
+    if has_shopify:             score += 50
+    if has_email:               score += 20
+    if has_phone:               score += 10
+    if has_website:             score += 10
+    if rating and rating >= 4:  score += 5
+    if reviews and reviews > 10: score += 5
+    return score
+
+
+def clean_google_url(raw_url):
+    """Extract real URL from Google redirect wrapper."""
+    if not raw_url:
+        return ""
+    # Handle /url?q=... format
+    if "/url?q=" in raw_url or "/url?q=" in raw_url:
+        from urllib.parse import urlparse, parse_qs, unquote
+        # Get the q parameter
+        if "?q=" in raw_url:
+            q_part = raw_url.split("?q=")[1]
+            real_url = q_part.split("&")[0]
+            return unquote(real_url)
+    # Handle full google.com/url?q= format
+    if "google.com/url" in raw_url:
+        from urllib.parse import urlparse, parse_qs
+        parsed = urlparse(raw_url)
+        params = parse_qs(parsed.query)
+        if "q" in params:
+            return params["q"][0]
+    return raw_url
+
+
+def clean_utm(url):
+    """Remove UTM parameters and other tracking params from URL."""
+    if not url:
+        return url
+    try:
+        from urllib.parse import urlparse, urlencode, parse_qs, urlunparse
+        parsed = urlparse(url)
+        # Remove tracking params
+        blocked_params = {
+            'utm_source', 'utm_medium', 'utm_campaign', 'utm_content',
+            'utm_term', 'utm_id', 'fbclid', 'gclid', 'msclkid',
+            'opi', 'sa', 'ved', 'usg', 'rclk', 'y_source',
+            'extid', 'g_ep'
+        }
+        params = parse_qs(parsed.query, keep_blank_values=True)
+        clean_params = {k: v for k, v in params.items()
+                       if k.lower() not in blocked_params}
+        clean_query = urlencode(clean_params, doseq=True)
+        clean = urlunparse((
+            parsed.scheme, parsed.netloc, parsed.path,
+            parsed.params, clean_query, ''
+        ))
+        # Remove trailing ? if no params left
+        return clean.rstrip('?').rstrip('/') + '/'
+    except Exception:
+        return url
+
+
+# ─── Google Maps Scraper ─────────────────────────────────────────
+def scrape_google_maps(industry, location, max_results, page):
+    """
+    Uses Playwright (headless=False) to scrape Google Maps.
+    Returns list of business dicts.
+    Sends <<<CAPTCHA>>> signal if CAPTCHA detected.
+    """
+    businesses = []
+
+    # First arg is the full search query (Smart Mode passes complete query strings)
+    search_query = industry
+    maps_url = f"https://www.google.com/maps/search/{requests.utils.quote(search_query)}"
+
+    log(f"[INFO] Opening Google Maps: {search_query}")
+    page.goto(maps_url, wait_until="domcontentloaded", timeout=30000)
+    time.sleep(3)
+
+    # ── CAPTCHA check
+    if _is_captcha(page):
+        log("[WARNING] CAPTCHA detected — waiting for user to solve...")
+        signal_captcha()
+        # Wait up to 3 minutes for user to solve
+        for _ in range(180):
+            time.sleep(1)
+            if not _is_captcha(page):
+                break
+        signal_continue()
+        log("[INFO] CAPTCHA solved — continuing...")
+        time.sleep(2)
+
+    log("[INFO] Loading results (deep scroll)...")
+    try:
+        # Wait for feed to appear
+        page.wait_for_selector('div[role="feed"]', timeout=10000)
+
+        for i in range(20):
+            # Scroll the feed panel
+            page.evaluate('''
+                const feed = document.querySelector('div[role="feed"]');
+                if (feed) feed.scrollTop += 1500;
+            ''')
+            time.sleep(1.5)
+
+            # Check if "You've reached the end" message appeared
+            end_text = page.locator('span:has-text("You\'ve reached the end")').count()
+            if end_text > 0:
+                log(f"[INFO] Reached end of results after {i+1} scrolls")
+                break
+    except Exception as e:
+        log(f"[WARNING] Scroll error: {e}")
+
+    # ── Extract business cards
+    cards = page.locator(
+        'a[href*="/maps/place/"]'
+    ).all()
+
+    log(f"[INFO] Found {len(cards)} business cards on map")
+
+    seen = set()
+    for idx, card in enumerate(cards, start=1):
+        try:
+            name = card.get_attribute("aria-label") or ""
+            href = card.get_attribute("href") or ""
+            if not name or name in seen:
+                continue
+            seen.add(name)
+
+            # Click to get details
+            card.click()
+            time.sleep(3)
+
+            # Wait for detail panel
+            try:
+                page.wait_for_selector('div[role="main"]', timeout=5000)
+            except Exception:
+                pass
+
+            # Get website — try selectors in order
+            website = ""
+            website_selectors = [
+                'a[data-item-id="authority"]',
+                'a[aria-label*="website" i]',
+                'a[href*="http"]:not([href*="google"]):not([href*="maps"])',
+            ]
+            for sel in website_selectors:
+                try:
+                    website_el = page.locator(sel).first
+                    if website_el.count() == 0:
+                        continue
+                    href_val = website_el.get_attribute("href") or ""
+                    if not href_val:
+                        continue
+                    href_lower = href_val.lower()
+                    # Keep Google /url?q= redirects so clean_google_url can unwrap them
+                    is_redirect = "/url?q=" in href_val or "google.com/url" in href_lower
+                    if ("google.com" in href_lower or "maps.google" in href_lower) and not is_redirect:
+                        continue
+                    website = href_val
+                    break
+                except Exception:
+                    continue
+
+            website = clean_google_url(website)
+            website = clean_utm(website)
+
+            # Get phone
+            phone = ""
+            try:
+                phone_el = page.locator(
+                    'button[data-item-id*="phone"] div.fontBodyMedium'
+                ).first
+                phone = phone_el.inner_text() or ""
+            except Exception:
+                pass
+
+            # Get rating
+            rating = 0.0
+            reviews = 0
+            try:
+                rating_el = page.locator(
+                    'span.ceNzKf, span[aria-label*="stars"]'
+                ).first
+                rating_text = rating_el.get_attribute("aria-label") or ""
+                r_match = re.search(r"([\d.]+)", rating_text)
+                if r_match:
+                    rating = float(r_match.group(1))
+                rev_el = page.locator(
+                    'span[aria-label*="review"]'
+                ).first
+                rev_text = rev_el.get_attribute("aria-label") or ""
+                rv_match = re.search(r"([\d,]+)", rev_text)
+                if rv_match:
+                    reviews = int(rv_match.group(1).replace(",", ""))
+            except Exception:
+                pass
+
+            businesses.append({
+                "name":    name.strip(),
+                "website": website.strip(),
+                "phone":   phone.strip(),
+                "rating":  rating,
+                "reviews": reviews,
+            })
+
+            log(
+                f"[INFO] Card {idx}: name={name.strip()}, "
+                f"website={website.strip() or '(empty)'}, phone={phone.strip() or '(empty)'}"
+            )
+            log(f"[INFO] [{len(businesses)}/{max_results}] {name.strip()}")
+
+            if len(businesses) >= max_results:
+                break
+
+        except Exception as e:
+            log(f"[WARNING] Card {idx} failed: {e}")
+            continue
+
+    return businesses
+
+
+def _is_captcha(page):
+    try:
+        url = page.url.lower()
+        title = page.title().lower()
+        return (
+            "sorry" in title
+            or "captcha" in url
+            or "recaptcha" in url
+            or "/sorry/" in url
+        )
+    except Exception:
+        return False
+
+
+# ─── Main ────────────────────────────────────────────────────────
+def main():
+    try:
+        config = json.loads(sys.stdin.read())
+    except Exception as e:
+        log(f"[ERROR] Failed to read config: {e}")
+        sys.exit(1)
+
+    industry      = config.get("industry", "").strip()
+    location      = config.get("location", "").strip()
+    max_leads     = int(config.get("maxLeads", 50))
+    output_folder = config.get("outputFolder", "").strip()
+
+    if not industry or not location:
+        log("[ERROR] Industry and location are required.")
+        sys.exit(1)
+
+    if not output_folder:
+        output_folder = os.path.join(os.path.expanduser("~"), "Desktop")
+
+    os.makedirs(output_folder, exist_ok=True)
+
+    log(f"[INFO] Starting Lead Finder — {industry} in {location}")
+    log(f"[INFO] Max leads: {max_leads}")
+
+    session = requests.Session()
+    session.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    })
+
+    leads = []
+    shopify_count = 0
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=False,
+            args=["--start-maximized"]
+        )
+        context = browser.new_context(
+            viewport={"width": 1280, "height": 800},
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        )
+        page = context.new_page()
+
+        try:
+            log("[INFO] Smart Mode: running 4 query variations for better coverage")
+
+            # Common big chains to exclude
+            big_chains = ["Zara", "H&M", "Primark", "Next", "Marks Spencer",
+                          "ASOS", "Topshop", "River Island", "New Look", "Uniqlo"]
+            exclude_str = " ".join([f"-{b}" for b in big_chains[:5]])
+
+            queries = [
+                f"{industry} in {location}",                          # Base
+                f"independent {industry} in {location}",              # Independent
+                f'"{industry}" "online store" {location}',            # Online focused
+                f"{industry} boutique {location} {exclude_str}",      # Exclude big chains
+            ]
+
+            all_businesses = []
+            seen_names = set()
+
+            for i, query in enumerate(queries):
+                log(f"[INFO] Smart search {i+1}/4: {query}")
+                try:
+                    results = scrape_google_maps(query, location, max_leads * 3, page)
+                    new = [b for b in results if b["name"] not in seen_names]
+                    seen_names.update(b["name"] for b in new)
+                    all_businesses.extend(new)
+                    log(f"[INFO] Found {len(new)} new businesses (total: {len(all_businesses)})")
+                except Exception as e:
+                    log(f"[WARNING] Query {i+1} failed: {e}")
+                    continue
+        except Exception as e:
+            log(f"[ERROR] Google Maps scraping failed: {e}")
+            browser.close()
+            sys.exit(1)
+
+        browser.close()
+
+    log(f"[INFO] Collected {len(all_businesses)} businesses — searching until {max_leads} Shopify stores found...")
+
+    checked = 0
+    for biz in all_businesses:
+        if shopify_count >= max_leads:
+            break
+
+        name    = biz["name"]
+        website = biz["website"]
+        phone   = biz["phone"]
+        rating  = biz.get("rating", 0)
+        reviews = biz.get("reviews", 0)
+        checked += 1
+
+        shopify  = False
+        email    = ""
+        has_site = False
+
+        log(f"[INFO] Checking [{checked}/{len(all_businesses)}]: {name}")
+
+        if website:
+            if not website.startswith("http"):
+                website = "https://" + website
+            try:
+                r = session.get(website, timeout=10)
+                if r.status_code == 200:
+                    has_site = True
+                    shopify  = is_shopify(r.text)
+                    email    = extract_email(r.text)
+                    if not email:
+                        email = get_contact_email(website, session)
+                    if shopify:
+                        shopify_count += 1
+                        log(f"[INFO] ✓ Shopify found ({shopify_count}/{max_leads}): {name}")
+
+                        deep = {"whatsapp": "", "socials": {}}
+                        socials = {}
+
+                        # Pass 2 — extract phone from homepage if missing
+                        if not phone and has_site:
+                            try:
+                                phone_from_site = extract_phone_from_html(r.text)
+                                if phone_from_site:
+                                    phone = phone_from_site
+                                    log(f"[INFO]   → Phone from site: {phone}")
+                            except Exception:
+                                pass
+
+                        # Extract socials from homepage
+                        if has_site:
+                            try:
+                                socials = extract_socials_from_html(r.text)
+                                if socials:
+                                    log(f"[INFO]   → Socials: {list(socials.keys())}")
+                            except Exception:
+                                pass
+
+                        # Pass 3 — deep contact page scrape if email or phone missing
+                        if not email or not phone:
+                            log(f"[INFO]   → Running deep contact scrape...")
+                            deep = deep_scrape_contact(website, session)
+                            if not email and deep["email"]:
+                                email = deep["email"]
+                                log(f"[INFO]   → Email from contact page: {email}")
+                            if not phone and deep["phone"]:
+                                phone = deep["phone"]
+                                log(f"[INFO]   → Phone from contact page: {phone}")
+                            if deep["whatsapp"]:
+                                log(f"[INFO]   → WhatsApp: {deep['whatsapp']}")
+                            if not socials and deep["socials"]:
+                                socials = deep["socials"]
+
+                        leads.append({
+                            "name":      name,
+                            "website":   website,
+                            "shopify":   "Yes",
+                            "email":     email,
+                            "phone":     phone,
+                            "whatsapp":  deep.get("whatsapp", ""),
+                            "instagram": socials.get("instagram", ""),
+                            "facebook":  socials.get("facebook", ""),
+                            "tiktok":    socials.get("tiktok", ""),
+                            "rating":    rating,
+                            "reviews":   reviews,
+                            "score":     score_lead(
+                                True, bool(email), bool(phone),
+                                has_site, rating, reviews
+                            ),
+                        })
+            except Exception:
+                pass
+
+        time.sleep(0.3)
+
+    if shopify_count < max_leads:
+        log(f"[WARNING] Only found {shopify_count}/{max_leads} Shopify stores from this search pool.")
+
+    # Sort by score
+    leads.sort(key=lambda x: x["score"], reverse=True)
+
+    # Save CSV
+    safe_industry = re.sub(r'[^\w]', '_', industry)
+    safe_location = re.sub(r'[^\w]', '_', location)
+    csv_path = os.path.join(
+        output_folder,
+        f"leads_{safe_industry}_{safe_location}.csv"
+    )
+    with open(csv_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=[
+            "name", "website", "shopify", "email",
+            "phone", "whatsapp", "instagram", "facebook",
+            "tiktok", "rating", "reviews", "score"
+        ])
+        writer.writeheader()
+        writer.writerows(leads)
+
+    log(f"[INFO] Total leads: {len(leads)}")
+    log(f"[INFO] Shopify detected: {shopify_count}")
+    log(f"[INFO] CSV saved: {csv_path}")
+    log(f"[INFO] Done.")
+
+    result = {
+        "leads":         leads,
+        "shopify_count": shopify_count,
+        "csv_path":      csv_path,
+    }
+    print(f"<<<RESULT>>>{json.dumps(result)}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
