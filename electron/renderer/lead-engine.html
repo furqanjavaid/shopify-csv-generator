@@ -377,6 +377,191 @@
     font-weight: 600;
     white-space: nowrap;
   }
+
+  /* CRM */
+  .le-crm-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: flex-end;
+    margin: 12px 0 4px;
+  }
+
+  .le-crm-filters .field {
+    flex: 1;
+    min-width: 140px;
+    margin: 0;
+  }
+
+  .le-crm-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin: 0 0 14px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid #E65100;
+    background: rgba(230, 81, 0, 0.08);
+    color: #BF360C;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .le-crm-banner.visible {
+    display: flex;
+  }
+
+  .le-crm-layout {
+    position: relative;
+  }
+
+  .le-crm-drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    width: min(420px, 94vw);
+    height: 100vh;
+    background: #fff;
+    border-left: 1px solid var(--border);
+    box-shadow: -8px 0 28px rgba(13, 27, 42, 0.12);
+    z-index: 1200;
+    transform: translateX(100%);
+    transition: transform 220ms ease;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .le-crm-drawer.open {
+    transform: translateX(0);
+  }
+
+  .le-crm-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(13, 27, 42, 0.35);
+    z-index: 1190;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 220ms ease;
+  }
+
+  .le-crm-drawer-backdrop.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .le-crm-drawer-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 18px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .le-crm-drawer-body {
+    flex: 1;
+    overflow: auto;
+    padding: 14px 18px 28px;
+  }
+
+  .le-crm-section {
+    margin-top: 18px;
+  }
+
+  .le-crm-section h3 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+  }
+
+  .le-crm-meta {
+    display: grid;
+    gap: 6px;
+    font-size: 13px;
+  }
+
+  .le-crm-meta div {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .le-crm-meta span {
+    color: var(--text-secondary);
+  }
+
+  .le-crm-meta strong {
+    color: var(--heading);
+    text-align: right;
+    word-break: break-word;
+  }
+
+  .le-crm-timeline {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .le-crm-timeline li {
+    display: flex;
+    gap: 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid #EEEBE6;
+    font-size: 13px;
+  }
+
+  .le-crm-timeline .le-crm-ico {
+    flex: 0 0 22px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: #F5F5F5;
+    color: var(--heading);
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .le-crm-note-item,
+  .le-crm-rem-item {
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #F9FAFB;
+    margin-bottom: 8px;
+    font-size: 13px;
+  }
+
+  .le-crm-note-item time,
+  .le-crm-rem-item time {
+    display: block;
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-bottom: 4px;
+  }
+
+  .le-crm-add-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .le-crm-add-row .btn-row {
+    margin-top: 0;
+  }
+
+  .le-badge-status.gray { background: #78909C; }
+  .le-badge-status.purple { background: #6A1B9A; }
+  .le-badge-status.teal { background: #00695C; }
 </style>
 
 <header>
@@ -734,27 +919,106 @@
     <!-- STEP 5: CRM -->
     <div class="le-panel" id="le-panel-crm">
       <section class="card">
-        <h2 class="card-title">CRM</h2>
-        <p class="card-caption">Track every lead from first contact to closed deal</p>
-        <div class="le-table-wrap">
-          <table class="le-table" id="le-crm-table">
-            <thead>
-              <tr>
-                <th>Store</th>
-                <th>Contact</th>
-                <th>Status</th>
-                <th>Deal Value</th>
-                <th>Last Contact</th>
-                <th>Follow-up</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="le-crm-tbody"></tbody>
-          </table>
+        <div class="le-card-header">
+          <div>
+            <h2 class="card-title">CRM</h2>
+            <p class="card-caption">Track every lead from first contact to closed deal</p>
+          </div>
+          <div class="btn-row" style="margin:0">
+            <button class="btn-outline" type="button" id="le-crm-sync">Sync Pipeline →</button>
+            <button class="btn-outline" type="button" id="le-crm-refresh">Refresh →</button>
+          </div>
         </div>
-        <div class="empty-row le-empty" id="le-crm-empty">No leads in CRM yet.</div>
+
+        <div class="le-crm-banner" id="le-crm-reminders-banner">
+          <span id="le-crm-reminders-text">0 reminders due</span>
+          <button class="le-btn-compact" type="button" id="le-crm-reminders-view">View due →</button>
+        </div>
+
+        <div class="le-status-row" id="le-crm-stats">
+          <div class="le-stat-card">
+            <span class="le-status-label">Total Leads</span>
+            <span class="le-status-val" id="le-crm-stat-total">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Outreach Active</span>
+            <span class="le-status-val" id="le-crm-stat-outreach">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Replies</span>
+            <span class="le-status-val" id="le-crm-stat-replies">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Won This Month</span>
+            <span class="le-status-val" id="le-crm-stat-won">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Conversion Rate</span>
+            <span class="le-status-val" id="le-crm-stat-conv">0%</span>
+          </div>
+        </div>
+
+        <div class="le-crm-filters">
+          <div class="field">
+            <label class="field-label" for="le-crm-filter-status">Status</label>
+            <select class="select" id="le-crm-filter-status">
+              <option value="">All statuses</option>
+              <option value="new">New</option>
+              <option value="audited">Audited</option>
+              <option value="proposal_sent">Proposal Sent</option>
+              <option value="outreach_active">Outreach Active</option>
+              <option value="replied">Replied</option>
+              <option value="in_discussion">In Discussion</option>
+              <option value="won">Won</option>
+              <option value="lost">Lost</option>
+              <option value="dead">Dead</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="le-crm-filter-region">Region</label>
+            <input class="input" id="le-crm-filter-region" type="text" placeholder="UK / US / AU…" />
+          </div>
+          <div class="field" style="flex:2">
+            <label class="field-label" for="le-crm-search">Search</label>
+            <input class="input" id="le-crm-search" type="text" placeholder="Brand, email, domain…" />
+          </div>
+        </div>
+
+        <div class="le-crm-layout">
+          <div class="le-table-wrap">
+            <table class="le-table" id="le-crm-table">
+              <thead>
+                <tr>
+                  <th style="width:14%">Brand</th>
+                  <th style="width:12%">Domain</th>
+                  <th style="width:14%">Email</th>
+                  <th style="width:7%">Region</th>
+                  <th style="width:7%" class="le-cell-center">Score</th>
+                  <th style="width:12%">Status</th>
+                  <th style="width:12%">Outreach</th>
+                  <th style="width:12%">Last Activity</th>
+                  <th style="width:10%">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="le-crm-tbody"></tbody>
+            </table>
+          </div>
+          <div class="empty-row le-empty" id="le-crm-empty">No leads in CRM yet. Run Outreach or Sync Pipeline.</div>
+        </div>
       </section>
     </div>
+
+    <div class="le-crm-drawer-backdrop" id="le-crm-drawer-backdrop"></div>
+    <aside class="le-crm-drawer" id="le-crm-drawer" aria-hidden="true">
+      <div class="le-crm-drawer-header">
+        <div>
+          <h2 class="card-title" id="le-crm-detail-title" style="border:0;padding:0;margin:0">Lead</h2>
+          <p class="card-caption" id="le-crm-detail-sub" style="margin:4px 0 0">—</p>
+        </div>
+        <button class="le-btn-compact" type="button" id="le-crm-drawer-close">Close</button>
+      </div>
+      <div class="le-crm-drawer-body" id="le-crm-drawer-body"></div>
+    </aside>
 
     <!-- STEP 6: Retention Monitor -->
     <div class="le-panel" id="le-panel-retention">

@@ -6,6 +6,25 @@ function subscribe(channel, callback) {
   return () => ipcRenderer.removeListener(channel, handler);
 }
 
+const crmBridge = {
+  sync: () => ipcRenderer.invoke("crm:sync"),
+  getLeads: (filters) => ipcRenderer.invoke("crm:getLeads", filters || {}),
+  getDetail: (id) =>
+    ipcRenderer.invoke("crm:getDetail", typeof id === "object" ? id : { id }),
+  updateStatus: (id, status) =>
+    ipcRenderer.invoke("crm:updateStatus", { id, status }),
+  addNote: (id, text) => ipcRenderer.invoke("crm:addNote", { id, text }),
+  addReply: (id, text) => ipcRenderer.invoke("crm:addReply", { id, text }),
+  setReminder: (id, text, due) =>
+    ipcRenderer.invoke("crm:setReminder", { id, text, due }),
+  getReminders: () => ipcRenderer.invoke("crm:getReminders"),
+  markReminderDone: (id) =>
+    ipcRenderer.invoke("crm:markReminderDone", { id }),
+  getStats: () => ipcRenderer.invoke("crm:getStats"),
+  startScheduler: () => ipcRenderer.invoke("crm:start-scheduler"),
+  stopScheduler: () => ipcRenderer.send("crm:stop-scheduler"),
+};
+
 contextBridge.exposeInMainWorld("sentivo", {
   runScraper: (config) => ipcRenderer.invoke("run-scraper", config),
   stopScraper: () => ipcRenderer.invoke("stop-scraper"),
@@ -104,6 +123,19 @@ contextBridge.exposeInMainWorld("sentivo", {
   onOutreachSchedulerStarted: (cb) =>
     subscribe("outreach-scheduler-started", cb),
   onOutreachSchedulerDone: (cb) => subscribe("outreach-scheduler-done", cb),
+  crm: crmBridge,
+  crmSync: () => crmBridge.sync(),
+  crmGetLeads: (filters) => crmBridge.getLeads(filters),
+  crmGetDetail: (id) => crmBridge.getDetail(id),
+  crmUpdateStatus: (id, status) => crmBridge.updateStatus(id, status),
+  crmAddNote: (id, text) => crmBridge.addNote(id, text),
+  crmAddReply: (id, text) => crmBridge.addReply(id, text),
+  crmSetReminder: (id, text, due) => crmBridge.setReminder(id, text, due),
+  crmGetReminders: () => crmBridge.getReminders(),
+  crmMarkReminderDone: (id) => crmBridge.markReminderDone(id),
+  crmGetStats: () => crmBridge.getStats(),
+  onCrmLog: (cb) => subscribe("crm-log", cb),
+  onCrmResult: (cb) => subscribe("crm-result", cb),
   runStoreAuditor: (config) => ipcRenderer.invoke("run-store-auditor", config),
   stopStoreAuditor: () => ipcRenderer.send("stop-store-auditor"),
   onStoreAuditorLog: (cb) => subscribe("store-auditor-log", cb),
@@ -118,4 +150,8 @@ contextBridge.exposeInMainWorld("sentivo", {
   onDocumentsResult: (cb) => subscribe("documents-result", cb),
   onDocumentsError: (cb) => subscribe("documents-error", cb),
   onDocumentsLog: (cb) => subscribe("documents-log", cb),
+});
+
+contextBridge.exposeInMainWorld("electronAPI", {
+  crm: crmBridge,
 });

@@ -86,6 +86,7 @@ const jobs = {
   "lead-auditor": { proc: null, stopped: false, meta: {}, looping: false },
   "proposal-generator": { proc: null, stopped: false, meta: {}, looping: false },
   outreach: { proc: null, stopped: false, meta: {} },
+  crm: { proc: null, stopped: false, meta: {}, syncTimer: null },
   documents: { proc: null, stopped: false, meta: {} },
 };
 
@@ -1873,6 +1874,221 @@ function registerIpc() {
     const job = jobs.outreach;
     if (job) job.stopped = true;
     killJob("outreach");
+  });
+
+  // ── Lead Engine: CRM
+  function crmScriptPath() {
+    return path.join(
+      PROJECT_ROOT,
+      "sentivo_extractor",
+      "cli",
+      "lead_engine",
+      "crm_cli.py"
+    );
+  }
+
+  function spawnCrmArgs(args) {
+    return new Promise((resolve, reject) => {
+      const scriptPath = crmScriptPath();
+      if (!fs.existsSync(scriptPath)) {
+        reject(new Error(`crm_cli.py not found: ${scriptPath}`));
+        return;
+      }
+      ensurePython();
+      const env = { ...process.env };
+      env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+      env.PYTHONUTF8 = "1";
+
+      sendToRenderer(
+        "crm-log",
+        `[INFO] CMD: ${PYTHON_EXE} ${scriptPath} ${args.join(" ")}`
+      );
+
+      const proc = spawn(PYTHON_EXE, [scriptPath, ...args], {
+        cwd: PROJECT_ROOT,
+        env,
+        windowsHide: true,
+      });
+
+      let resultPayload = null;
+      const emitLines = (stream) => {
+        const rl = readline.createInterface({
+          input: stream,
+          crlfDelay: Infinity,
+        });
+        rl.on("line", (line) => {
+          const text = String(line);
+          if (text.startsWith("<<<CRM_RESULT>>>")) {
+            try {
+              resultPayload = JSON.parse(text.slice("<<<CRM_RESULT>>>".length));
+              sendToRenderer("crm-result", resultPayload);
+            } catch (_err) {
+              /* ignore */
+            }
+            return;
+          }
+          sendToRenderer("crm-log", text);
+        });
+      };
+      if (proc.stdout) emitLines(proc.stdout);
+      if (proc.stderr) emitLines(proc.stderr);
+
+      proc.on("error", (err) => {
+        sendToRenderer("crm-log", `[ERROR] Failed to start Python: ${err.message}`);
+        reject(err);
+      });
+
+      proc.on("close", (code) => {
+        if (code && code !== 0 && !resultPayload) {
+          reject(new Error(`CRM process exited with code ${code}`));
+          return;
+        }
+        resolve(resultPayload || { ok: true, code });
+      });
+    });
+  }
+
+  function ensureCrmSyncInterval() {
+    const job = jobs.crm;
+    if (!job || job.syncTimer) return;
+    job.syncTimer = setInterval(() => {
+      spawnCrmArgs(["sync"]).catch((err) => {
+        sendToRenderer(
+          "crm-log",
+          `[WARNING] Scheduled CRM sync failed: ${err && err.message ? err.message : err}`
+        );
+      });
+    }, 30 * 60 * 1000);
+  }
+
+  ipcMain.handle("crm:sync", async () => {
+    const result = await spawnCrmArgs(["sync"]);
+    ensureCrmSyncInterval();
+    return result;
+  });
+
+  ipcMain.handle("crm:getLeads", async (_event, filters = {}) => {
+    const args = ["list"];
+    if (filters.status) args.push("--status", String(filters.status));
+    if (filters.region) args.push("--region", String(filters.region));
+    if (filters.search) args.push("--search", String(filters.search));
+    return spawnCrmArgs(args);
+  });
+
+  ipcMain.handle("crm:getDetail", async (_event, payload = {}) => {
+    const id = Number(payload.id || payload);
+    if (!id) throw new Error("Lead id is required.");
+    return spawnCrmArgs(["detail", "--id", String(id)]);
+  });
+
+  ipcMain.handle("crm:updateStatus", async (_event, payload = {}) => {
+    const id = Number(payload.id);
+    const status = String(payload.status || payload.set || "").trim();
+    if (!id || !status) throw new Error("Lead id and status are required.");
+    return spawnCrmArgs(["status", "--id", String(id), "--set", status]);
+  });
+
+  ipcMain.handle("crm:addNote", async (_event, payload = {}) => {
+    const id = Number(payload.id);
+    const text = String(payload.text || payload.content || "").trim();
+    if (!id || !text) throw new Error("Lead id and note text are required.");
+    return spawnCrmArgs(["note", "--id", String(id), "--text", text]);
+  });
+
+  ipcMain.handle("crm:addReply", async (_event, payload = {}) => {
+    const id = Number(payload.id);
+    const text = String(payload.text || payload.description || "Reply received").trim();
+    if (!id) throw new Error("Lead id is required.");
+    return spawnCrmArgs(["reply", "--id", String(id), "--text", text]);
+  });
+
+  ipcMain.handle("crm:setReminder", async (_event, payload = {}) => {
+    const id = Number(payload.id);
+    const text = String(payload.text || payload.reminder_text || "").trim();
+    const due = String(payload.due || payload.due_date || "").trim();
+    if (!id || !text || !due) {
+      throw new Error("Lead id, reminder text, and due date are required.");
+    }
+    return spawnCrmArgs([
+      "reminder",
+      "--id",
+      String(id),
+      "--text",
+      text,
+      "--due",
+      due,
+    ]);
+  });
+
+  ipcMain.handle("crm:getReminders", async () =>
+    spawnCrmArgs(["reminders"])
+  );
+
+  ipcMain.handle("crm:markReminderDone", async (_event, payload = {}) => {
+    const id = Number(payload.id || payload);
+    if (!id) throw new Error("Reminder id is required.");
+    return spawnCrmArgs(["reminder-done", "--id", String(id)]);
+  });
+
+  ipcMain.handle("crm:getStats", async () => spawnCrmArgs(["stats"]));
+
+  ipcMain.handle("crm:start-scheduler", async () => {
+    const scriptPath = crmScriptPath();
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`crm_cli.py not found: ${scriptPath}`);
+    }
+    ensurePython();
+    const job = jobs.crm;
+    if (!job) throw new Error("Unknown job: crm");
+    if (job.proc) throw new Error("CRM scheduler is already running.");
+
+    const env = { ...process.env };
+    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+    env.PYTHONUTF8 = "1";
+
+    job.stopped = false;
+    const proc = spawn(PYTHON_EXE, [scriptPath, "start"], {
+      cwd: PROJECT_ROOT,
+      env,
+      windowsHide: true,
+    });
+    job.proc = proc;
+
+    const emitLines = (stream) => {
+      const rl = readline.createInterface({
+        input: stream,
+        crlfDelay: Infinity,
+      });
+      rl.on("line", (line) => sendToRenderer("crm-log", String(line)));
+    };
+    if (proc.stdout) emitLines(proc.stdout);
+    if (proc.stderr) emitLines(proc.stderr);
+
+    proc.on("error", (err) => {
+      job.proc = null;
+      sendToRenderer("crm-log", `[ERROR] CRM scheduler failed: ${err.message}`);
+      sendToRenderer("crm-scheduler-done", { code: -1, error: err.message });
+    });
+
+    proc.on("close", (code) => {
+      const wasStopped = job.stopped;
+      job.proc = null;
+      job.stopped = false;
+      sendToRenderer("crm-scheduler-done", {
+        code: code == null ? -1 : code,
+        stopped: wasStopped,
+      });
+    });
+
+    ensureCrmSyncInterval();
+    sendToRenderer("crm-scheduler-started", { ok: true, pid: proc.pid });
+    return { ok: true, pid: proc.pid };
+  });
+
+  ipcMain.on("crm:stop-scheduler", () => {
+    const job = jobs.crm;
+    if (job) job.stopped = true;
+    killJob("crm");
   });
 
   // ── Documents (letterhead / experience letter / stamp)

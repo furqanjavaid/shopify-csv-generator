@@ -860,6 +860,10 @@
             <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>
             Lead Engine
           </button>
+          <button class="nav-item" type="button" data-page="crm">
+            <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 3c1.93 0 3.5 1.57 3.5 3.5S13.93 13 12 13s-3.5-1.57-3.5-3.5S10.07 6 12 6zm7 13H5v-.23c0-.62.28-1.2.76-1.58C7.14 16.1 9.3 15.5 12 15.5s4.86.6 6.24 1.69c.48.38.76.97.76 1.58V19z"/></svg>
+            CRM
+          </button>
         </div>
 
         <div class="nav-group">
@@ -1310,6 +1314,21 @@
 
   <script>
     function showPage(pageId) {
+      if (pageId === "crm") {
+        document.querySelectorAll(".page").forEach((el) => {
+          el.classList.toggle("active", el.id === "page-leads");
+        });
+        document.querySelectorAll(".nav-item").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.page === "crm");
+        });
+        if (typeof window.__leOpenCrm === "function") {
+          window.__leOpenCrm();
+        } else {
+          // Lead Engine HTML may still be loading
+          window.__leOpenCrmPending = true;
+        }
+        return;
+      }
       document.querySelectorAll(".page").forEach((el) => {
         el.classList.toggle("active", el.id === "page-" + pageId);
       });
@@ -4685,6 +4704,7 @@
             });
             appendLog(leProposalLog, `[INFO] ${brand} queued for outreach.`);
             leUnlockStep("outreach");
+            leUnlockStep("crm");
             if (typeof window.__leRefreshOutreach === "function") {
               window.__leRefreshOutreach();
             }
@@ -5009,7 +5029,440 @@
         leUnlockStep("retention");
         leUnlockStep("inbound");
         leShowStep("crm");
+        if (typeof window.__leRefreshCrm === "function") {
+          window.__leRefreshCrm(true);
+        }
       });
+
+      // Step 5: CRM
+      const CRM_STATUSES = [
+        "new",
+        "audited",
+        "proposal_sent",
+        "outreach_active",
+        "replied",
+        "in_discussion",
+        "won",
+        "lost",
+        "dead",
+      ];
+
+      function crmApi() {
+        const bridge = api();
+        if (bridge && bridge.crm) return bridge.crm;
+        if (window.electronAPI && window.electronAPI.crm) return window.electronAPI.crm;
+        return null;
+      }
+
+      function crmStatusLabel(status) {
+        return String(status || "new")
+          .replace(/_/g, " ")
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+      }
+
+      function crmStatusClass(status) {
+        const s = String(status || "").toLowerCase();
+        if (s === "won") return "green";
+        if (s === "replied" || s === "in_discussion") return "teal";
+        if (s === "outreach_active") return "blue";
+        if (s === "proposal_sent" || s === "audited") return "purple";
+        if (s === "lost" || s === "dead") return "red";
+        if (s === "new") return "gray";
+        return "orange";
+      }
+
+      function crmScoreBadge(score) {
+        if (score == null || score === "" || Number.isNaN(Number(score))) {
+          return '<span class="le-badge le-badge-score gray">N/A</span>';
+        }
+        const n = Math.round(Number(score));
+        let cls = "red";
+        if (n >= 70) cls = "green";
+        else if (n >= 40) cls = "orange";
+        return `<span class="le-badge le-badge-score ${cls}">${escapeHtml(String(n))}</span>`;
+      }
+
+      function crmFmtDate(raw) {
+        if (!raw) return "—";
+        const s = String(raw);
+        return s.length >= 10 ? s.slice(0, 16).replace("T", " ") : s;
+      }
+
+      function crmActivityIcon(type) {
+        const map = {
+          found: "◎",
+          audited: "◎",
+          proposal_generated: "📄",
+          email_sent: "✉",
+          reply_received: "↩",
+          note_added: "✎",
+          status_changed: "↻",
+          reminder_set: "⏰",
+          call_booked: "☎",
+        };
+        return map[type] || "•";
+      }
+
+      function closeCrmDrawer() {
+        const drawer = document.getElementById("le-crm-drawer");
+        const backdrop = document.getElementById("le-crm-drawer-backdrop");
+        if (drawer) {
+          drawer.classList.remove("open");
+          drawer.setAttribute("aria-hidden", "true");
+        }
+        if (backdrop) backdrop.classList.remove("open");
+      }
+
+      async function renderCrmStats() {
+        const crm = crmApi();
+        if (!crm || !crm.getStats) return;
+        try {
+          const result = await crm.getStats();
+          const stats = (result && result.stats) || {};
+          document.getElementById("le-crm-stat-total").textContent = String(
+            stats.total_leads != null ? stats.total_leads : 0
+          );
+          document.getElementById("le-crm-stat-outreach").textContent = String(
+            stats.outreach_active != null ? stats.outreach_active : 0
+          );
+          document.getElementById("le-crm-stat-replies").textContent = String(
+            stats.replies_received != null ? stats.replies_received : 0
+          );
+          document.getElementById("le-crm-stat-won").textContent = String(
+            stats.won_this_month != null ? stats.won_this_month : 0
+          );
+          document.getElementById("le-crm-stat-conv").textContent =
+            (stats.conversion_rate != null ? stats.conversion_rate : 0) + "%";
+        } catch (_err) {
+          /* ignore */
+        }
+      }
+
+      async function renderCrmRemindersBanner() {
+        const crm = crmApi();
+        const banner = document.getElementById("le-crm-reminders-banner");
+        const text = document.getElementById("le-crm-reminders-text");
+        if (!crm || !crm.getReminders || !banner) return;
+        try {
+          const result = await crm.getReminders();
+          const due = (result && result.reminders) || [];
+          if (!due.length) {
+            banner.classList.remove("visible");
+            return;
+          }
+          text.textContent =
+            due.length === 1
+              ? "1 reminder due today"
+              : `${due.length} reminders due`;
+          banner.classList.add("visible");
+          banner.dataset.dueJson = JSON.stringify(due);
+        } catch (_err) {
+          banner.classList.remove("visible");
+        }
+      }
+
+      function renderCrmTable(leads) {
+        const tbody = document.getElementById("le-crm-tbody");
+        const empty = document.getElementById("le-crm-empty");
+        if (!tbody) return;
+        tbody.innerHTML = "";
+        const rows = Array.isArray(leads) ? leads : [];
+        if (!rows.length) {
+          if (empty) empty.style.display = "";
+          return;
+        }
+        if (empty) empty.style.display = "none";
+        rows.forEach((lead) => {
+          const tr = document.createElement("tr");
+          const status = lead.status || "new";
+          tr.innerHTML =
+            `<td class="le-truncate" title="${escapeHtml(lead.brand_name || "")}">${escapeHtml(lead.brand_name || "—")}</td>` +
+            `<td class="le-truncate" title="${escapeHtml(lead.domain || "")}">${escapeHtml(lead.domain || "—")}</td>` +
+            `<td class="le-truncate" title="${escapeHtml(lead.email || "")}">${escapeHtml(lead.email || "—")}</td>` +
+            `<td class="le-region">${escapeHtml(lead.region || "—")}</td>` +
+            `<td class="le-cell-center">${crmScoreBadge(lead.audit_score != null ? lead.audit_score : lead.score)}</td>` +
+            `<td><span class="le-badge le-badge-status ${crmStatusClass(status)}">${escapeHtml(crmStatusLabel(status))}</span></td>` +
+            `<td>${escapeHtml((lead.outreach && lead.outreach.label) || lead.outreach_progress || "0/5 emails sent")}</td>` +
+            `<td>${escapeHtml(crmFmtDate(lead.last_activity_at || lead.created_at))}</td>` +
+            `<td><div class="le-actions">` +
+            `<button class="le-btn-compact" type="button" data-crm-view="${lead.id}">View</button>` +
+            `<button class="le-btn-compact" type="button" data-crm-note="${lead.id}">Note</button>` +
+            `<button class="le-btn-compact" type="button" data-crm-reply="${lead.id}">Reply</button>` +
+            `<button class="le-btn-compact" type="button" data-crm-status="${lead.id}">Status</button>` +
+            `</div></td>`;
+          tbody.appendChild(tr);
+        });
+      }
+
+      async function refreshCrm(doSync) {
+        const crm = crmApi();
+        if (!crm) return;
+        try {
+          if (doSync && crm.sync) await crm.sync();
+          const filters = {
+            status: (document.getElementById("le-crm-filter-status") || {}).value || "",
+            region: (document.getElementById("le-crm-filter-region") || {}).value || "",
+            search: (document.getElementById("le-crm-search") || {}).value || "",
+          };
+          const result = await crm.getLeads(filters);
+          renderCrmTable((result && result.leads) || []);
+          await renderCrmStats();
+          await renderCrmRemindersBanner();
+        } catch (err) {
+          console.error("CRM refresh failed", err);
+        }
+      }
+
+      window.__leRefreshCrm = refreshCrm;
+
+      function openCrmDrawer(htmlTitle, htmlSub, bodyHtml) {
+        document.getElementById("le-crm-detail-title").textContent = htmlTitle;
+        document.getElementById("le-crm-detail-sub").textContent = htmlSub;
+        document.getElementById("le-crm-drawer-body").innerHTML = bodyHtml;
+        document.getElementById("le-crm-drawer").classList.add("open");
+        document.getElementById("le-crm-drawer").setAttribute("aria-hidden", "false");
+        document.getElementById("le-crm-drawer-backdrop").classList.add("open");
+      }
+
+      async function openCrmDetail(leadId) {
+        const crm = crmApi();
+        if (!crm) {
+          alert("CRM bridge unavailable. Restart the app.");
+          return;
+        }
+        const result = await crm.getDetail(leadId);
+        const lead = result && result.lead;
+        if (!lead) {
+          alert("Lead not found.");
+          return;
+        }
+        const issues = (lead.audit_issues || []).slice(0, 3);
+        const emails = (lead.outreach && lead.outreach.emails) || [];
+        const notes = lead.notes || [];
+        const activity = lead.activity || [];
+        const reminders = lead.reminders || [];
+        const statusOpts = CRM_STATUSES.map(
+          (s) =>
+            `<option value="${s}" ${s === lead.status ? "selected" : ""}>${crmStatusLabel(s)}</option>`
+        ).join("");
+
+        const outreachHtml = emails.length
+          ? `<ul class="le-crm-timeline">${emails
+              .map((e) => {
+                const icon =
+                  e.status === "sent" ? "✅" : e.status === "failed" ? "❌" : "⏳";
+                return `<li><span class="le-crm-ico">${icon}</span><div>Email ${e.n}<br><time>${escapeHtml(crmFmtDate(e.date))}</time></div></li>`;
+              })
+              .join("")}</ul>`
+          : `<p class="card-caption">No outreach sequence yet.</p>`;
+
+        const notesHtml = notes.length
+          ? notes
+              .map(
+                (n) =>
+                  `<div class="le-crm-note-item"><time>${escapeHtml(crmFmtDate(n.created_at))}</time>${escapeHtml(n.content)}</div>`
+              )
+              .join("")
+          : `<p class="card-caption">No notes yet.</p>`;
+
+        const activityHtml = activity.length
+          ? `<ul class="le-crm-timeline">${activity
+              .map(
+                (a) =>
+                  `<li><span class="le-crm-ico">${crmActivityIcon(a.activity_type)}</span><div><strong>${escapeHtml(crmStatusLabel(a.activity_type))}</strong><br>${escapeHtml(a.description || "")}<br><time>${escapeHtml(crmFmtDate(a.created_at))}</time></div></li>`
+              )
+              .join("")}</ul>`
+          : `<p class="card-caption">No activity yet.</p>`;
+
+        const remHtml = reminders.length
+          ? reminders
+              .map((r) => {
+                const done = Number(r.is_done) === 1;
+                return (
+                  `<div class="le-crm-rem-item">` +
+                  `<time>${escapeHtml(crmFmtDate(r.due_date))}${done ? " · done" : ""}</time>` +
+                  `${escapeHtml(r.reminder_text)}` +
+                  (done
+                    ? ""
+                    : ` <button class="le-btn-compact" type="button" data-crm-rem-done="${r.id}">Done</button>`) +
+                  `</div>`
+                );
+              })
+              .join("")
+          : `<p class="card-caption">No reminders.</p>`;
+
+        const pdfBtn = lead.proposal_pdf_path
+          ? `<button class="btn-outline" type="button" id="le-crm-open-pdf" data-path="${escapeHtml(lead.proposal_pdf_path)}">Open Proposal PDF →</button>`
+          : `<p class="card-caption">No proposal PDF linked.</p>`;
+
+        const body =
+          `<div class="le-crm-section"><h3>Store info</h3><div class="le-crm-meta">` +
+          `<div><span>Brand</span><strong>${escapeHtml(lead.brand_name || "—")}</strong></div>` +
+          `<div><span>Domain</span><strong>${escapeHtml(lead.domain || "—")}</strong></div>` +
+          `<div><span>Email</span><strong>${escapeHtml(lead.email || "—")}</strong></div>` +
+          `<div><span>Region</span><strong>${escapeHtml(lead.region || "—")}</strong></div>` +
+          `<div><span>Phone</span><strong>${escapeHtml(lead.phone || "—")}</strong></div>` +
+          `</div></div>` +
+          `<div class="le-crm-section"><h3>Audit</h3>` +
+          `<div class="le-crm-meta"><div><span>Score</span><strong>${escapeHtml(String(lead.audit_score != null ? lead.audit_score : lead.score != null ? lead.score : "N/A"))}</strong></div></div>` +
+          (issues.length
+            ? `<p class="card-caption" style="margin-top:8px">${escapeHtml(issues.join(" · "))}</p>`
+            : `<p class="card-caption" style="margin-top:8px">No issues stored.</p>`) +
+          `</div>` +
+          `<div class="le-crm-section"><h3>Proposal</h3>${pdfBtn}</div>` +
+          `<div class="le-crm-section"><h3>Outreach timeline</h3>${outreachHtml}</div>` +
+          `<div class="le-crm-section"><h3>Status</h3>` +
+          `<select class="select" id="le-crm-detail-status">${statusOpts}</select>` +
+          `<div class="btn-row"><button class="btn-primary" type="button" id="le-crm-detail-status-save">Update Status →</button></div></div>` +
+          `<div class="le-crm-section"><h3>Notes</h3>${notesHtml}` +
+          `<div class="le-crm-add-row"><textarea class="input" id="le-crm-detail-note" rows="3" placeholder="Add a note…"></textarea>` +
+          `<div class="btn-row"><button class="btn-outline" type="button" id="le-crm-detail-note-save">Add Note →</button></div></div></div>` +
+          `<div class="le-crm-section"><h3>Reminders</h3>${remHtml}` +
+          `<div class="le-crm-add-row">` +
+          `<input class="input" id="le-crm-detail-rem-text" type="text" placeholder="Reminder text" />` +
+          `<input class="input" id="le-crm-detail-rem-due" type="date" />` +
+          `<div class="btn-row"><button class="btn-outline" type="button" id="le-crm-detail-rem-save">Set Reminder →</button></div>` +
+          `</div></div>` +
+          `<div class="le-crm-section"><h3>Activity</h3>${activityHtml}</div>`;
+
+        openCrmDrawer(
+          lead.brand_name || "Lead",
+          crmStatusLabel(lead.status) + " · #" + lead.id,
+          body
+        );
+
+        const pdfEl = document.getElementById("le-crm-open-pdf");
+        if (pdfEl && api() && api().openPath) {
+          pdfEl.addEventListener("click", () => {
+            api().openPath(pdfEl.getAttribute("data-path"));
+          });
+        }
+
+        document.getElementById("le-crm-detail-status-save").addEventListener("click", async () => {
+          const next = document.getElementById("le-crm-detail-status").value;
+          await crm.updateStatus(lead.id, next);
+          await openCrmDetail(lead.id);
+          await refreshCrm(false);
+        });
+
+        document.getElementById("le-crm-detail-note-save").addEventListener("click", async () => {
+          const text = document.getElementById("le-crm-detail-note").value.trim();
+          if (!text) return;
+          await crm.addNote(lead.id, text);
+          await openCrmDetail(lead.id);
+          await refreshCrm(false);
+        });
+
+        document.getElementById("le-crm-detail-rem-save").addEventListener("click", async () => {
+          const text = document.getElementById("le-crm-detail-rem-text").value.trim();
+          const due = document.getElementById("le-crm-detail-rem-due").value;
+          if (!text || !due) {
+            alert("Reminder text and due date are required.");
+            return;
+          }
+          await crm.setReminder(lead.id, text, due);
+          await openCrmDetail(lead.id);
+          await renderCrmRemindersBanner();
+        });
+
+        document.getElementById("le-crm-drawer-body").onclick = async (ev) => {
+          const t = ev.target;
+          if (t && t.getAttribute && t.getAttribute("data-crm-rem-done")) {
+            const rid = parseInt(t.getAttribute("data-crm-rem-done"), 10);
+            await crm.markReminderDone(rid);
+            await openCrmDetail(lead.id);
+            await renderCrmRemindersBanner();
+          }
+        };
+      }
+
+      document.getElementById("le-crm-drawer-close").addEventListener("click", closeCrmDrawer);
+      document.getElementById("le-crm-drawer-backdrop").addEventListener("click", closeCrmDrawer);
+
+      document.getElementById("le-crm-tbody").addEventListener("click", async (e) => {
+        const t = e.target;
+        if (!t || !t.getAttribute) return;
+        const crm = crmApi();
+        if (!crm) {
+          alert("CRM bridge unavailable. Restart the app.");
+          return;
+        }
+        if (t.hasAttribute("data-crm-view")) {
+          await openCrmDetail(parseInt(t.getAttribute("data-crm-view"), 10));
+          return;
+        }
+        if (t.hasAttribute("data-crm-note")) {
+          const id = parseInt(t.getAttribute("data-crm-note"), 10);
+          const text = prompt("Add note:");
+          if (!text) return;
+          await crm.addNote(id, text);
+          await refreshCrm(false);
+          return;
+        }
+        if (t.hasAttribute("data-crm-reply")) {
+          const id = parseInt(t.getAttribute("data-crm-reply"), 10);
+          const text = prompt("Reply summary:", "Replied asking for pricing");
+          if (text == null) return;
+          await crm.addReply(id, text || "Reply received");
+          await refreshCrm(false);
+          return;
+        }
+        if (t.hasAttribute("data-crm-status")) {
+          const id = parseInt(t.getAttribute("data-crm-status"), 10);
+          const next = prompt(
+            "New status (" + CRM_STATUSES.join(", ") + "):",
+            "in_discussion"
+          );
+          if (!next) return;
+          await crm.updateStatus(id, next.trim());
+          await refreshCrm(false);
+        }
+      });
+
+      document.getElementById("le-crm-sync").addEventListener("click", () => refreshCrm(true));
+      document.getElementById("le-crm-refresh").addEventListener("click", () => refreshCrm(false));
+
+      ["le-crm-filter-status", "le-crm-filter-region", "le-crm-search"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener(id === "le-crm-filter-status" ? "change" : "input", () => {
+          clearTimeout(window.__leCrmFilterTimer);
+          window.__leCrmFilterTimer = setTimeout(() => refreshCrm(false), 280);
+        });
+      });
+
+      document.getElementById("le-crm-reminders-view").addEventListener("click", async () => {
+        const crm = crmApi();
+        if (!crm) return;
+        const result = await crm.getReminders();
+        const due = (result && result.reminders) || [];
+        if (!due.length) {
+          alert("No due reminders.");
+          return;
+        }
+        const first = due[0];
+        if (first && first.lead_id) await openCrmDetail(first.lead_id);
+      });
+
+      // Refresh when CRM tab is shown
+      document.querySelectorAll(".le-tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (btn.dataset.leStep === "crm" && !btn.disabled) {
+            refreshCrm(true);
+          }
+        });
+      });
+
+      window.__leOpenCrm = function openCrmFromNav() {
+        leUnlockStep("crm");
+        leShowStep("crm");
+        refreshCrm(true);
+      };
+
+      if (window.__leOpenCrmPending) {
+        window.__leOpenCrmPending = false;
+        window.__leOpenCrm();
+      }
     }
 
     fetch("./lead-engine.html")
