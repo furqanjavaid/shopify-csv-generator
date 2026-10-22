@@ -6018,18 +6018,26 @@
         });
       }
 
-      async function refreshInbound() {
+      let inboundLoadInFlight = false;
+      let inboundLoadedOnce = false;
+
+      async function loadInboundData() {
         const ib = inboundApi();
-        if (!ib) return;
+        if (!ib || inboundLoadInFlight) return;
+        inboundLoadInFlight = true;
         const wrap = document.querySelector("#le-in-table")?.closest(".le-table-wrap");
         if (wrap) wrap.classList.add("le-table-loading");
         try {
           const status =
             (document.getElementById("le-in-filter-status") || {}).value || "";
           const [health, listResult, statsResult] = await Promise.all([
-            ib.checkStatus ? ib.checkStatus().catch(() => ({ running: false })) : Promise.resolve({ running: false }),
+            ib.checkStatus
+              ? ib.checkStatus().catch(() => ({ running: false }))
+              : Promise.resolve({ running: false }),
             ib.getAll(status ? { status } : {}).catch(() => ({ leads: [] })),
-            ib.getStats ? ib.getStats().catch(() => ({ stats: {} })) : Promise.resolve({ stats: {} }),
+            ib.getStats
+              ? ib.getStats().catch(() => ({ stats: {} }))
+              : Promise.resolve({ stats: {} }),
           ]);
           setInboundWebhookUi(health || { running: false });
           renderInboundTable((listResult && listResult.leads) || []);
@@ -6049,17 +6057,19 @@
           document.getElementById("le-in-stat-converted").textContent = String(
             stats.converted != null ? stats.converted : 0
           );
+          inboundLoadedOnce = true;
         } catch (err) {
-          console.error("Inbound refresh failed", err);
+          console.error("Inbound load failed", err);
           appendInboundLog(
             `[ERROR] ${err && err.message ? err.message : err}`
           );
         } finally {
           if (wrap) wrap.classList.remove("le-table-loading");
+          inboundLoadInFlight = false;
         }
       }
 
-      window.__leRefreshInbound = refreshInbound;
+      window.__leRefreshInbound = loadInboundData;
 
       function closeInboundModal() {
         const modal = document.getElementById("le-in-modal");
@@ -6165,7 +6175,7 @@
             appendInboundLog(`[INFO] Retrying inbound #${lead.id}…`);
             await ib.retry(lead.id);
             closeInboundModal();
-            await refreshInbound();
+            await loadInboundData();
           }
         };
       }
@@ -6191,7 +6201,7 @@
           const id = parseInt(t.getAttribute("data-in-retry"), 10);
           appendInboundLog(`[INFO] Retrying inbound #${id}…`);
           await ib.retry(id);
-          await refreshInbound();
+          await loadInboundData();
           return;
         }
         if (t.hasAttribute("data-in-crm")) {
@@ -6216,7 +6226,13 @@
         try {
           appendInboundLog("[INFO] Starting webhook on port 5678…");
           await ib.start();
-          setTimeout(() => refreshInbound(), 1600);
+          // One-shot status check after start (no polling)
+          if (ib.checkStatus) {
+            const health = await ib.checkStatus();
+            setInboundWebhookUi(health);
+          } else {
+            setInboundWebhookUi({ running: true });
+          }
         } catch (err) {
           appendInboundLog(`[ERROR] ${err && err.message ? err.message : err}`);
           setInboundWebhookUi({ running: false });
@@ -6231,12 +6247,13 @@
         appendInboundLog("[WARNING] Webhook stop requested.");
       });
 
-      document.getElementById("le-in-refresh").addEventListener("click", () =>
-        refreshInbound()
-      );
-      document.getElementById("le-in-filter-status").addEventListener("change", () =>
-        refreshInbound()
-      );
+      document.getElementById("le-in-refresh").addEventListener("click", () => {
+        loadInboundData();
+      });
+
+      document.getElementById("le-in-filter-status").addEventListener("change", () => {
+        loadInboundData();
+      });
 
       document.getElementById("le-in-test-submit").addEventListener("click", async () => {
         const ib = inboundApi();
@@ -6257,10 +6274,7 @@
           appendInboundLog(
             `[INFO] Queued inbound #${result && result.id ? result.id : "?"} — pipeline running in background`
           );
-          await refreshInbound();
-          // Light follow-up refresh only (main list/stats poll is 5 min in main.js)
-          setTimeout(() => refreshInbound(), 60 * 1000);
-          setTimeout(() => refreshInbound(), 3 * 60 * 1000);
+          await loadInboundData();
         } catch (err) {
           appendInboundLog(`[ERROR] ${err && err.message ? err.message : err}`);
         }
@@ -6269,17 +6283,30 @@
       if (api() && api().onInboundLog) {
         api().onInboundLog((line) => appendInboundLog(line));
       }
+      // Health events only from explicit Start/Stop/Refresh — ignore spammy broadcasts
       if (api() && api().onInboundHealth) {
         api().onInboundHealth((health) => setInboundWebhookUi(health));
       }
+      // Refresh only on real pipeline events (not list/stats)
       if (api() && api().onInboundResult) {
-        api().onInboundResult(() => refreshInbound());
+        api().onInboundResult((payload) => {
+          const action = payload && payload.action;
+          if (
+            action === "test" ||
+            action === "retry" ||
+            (payload && payload.queued) ||
+            (payload && payload.id && action !== "list" && action !== "stats" && action !== "detail")
+          ) {
+            loadInboundData();
+          }
+        });
       }
 
       document.querySelectorAll(".le-tab-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           if (btn.dataset.leStep === "inbound" && !btn.disabled) {
-            refreshInbound();
+            // Load once when tab first opened; later opens use Refresh
+            if (!inboundLoadedOnce) loadInboundData();
           }
         });
       });
@@ -6287,7 +6314,7 @@
       window.__leOpenInbound = function openInboundFromNav() {
         leUnlockStep("inbound");
         leShowStep("inbound");
-        refreshInbound();
+        if (!inboundLoadedOnce) loadInboundData();
       };
 
       if (window.__leOpenInboundPending) {

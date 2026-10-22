@@ -88,7 +88,7 @@ const jobs = {
   outreach: { proc: null, stopped: false, meta: {} },
   crm: { proc: null, stopped: false, meta: {} },
   retention: { proc: null, stopped: false, meta: {} },
-  inbound: { proc: null, stopped: false, meta: {}, healthTimer: null },
+  inbound: { proc: null, stopped: false, meta: {} },
   scheduler: { proc: null, stopped: false, meta: {} },
   documents: { proc: null, stopped: false, meta: {} },
 };
@@ -160,11 +160,6 @@ function killJob(jobName) {
 
 function killAllJobs() {
   for (const name of Object.keys(jobs)) {
-    const job = jobs[name];
-    if (job && job.healthTimer) {
-      clearInterval(job.healthTimer);
-      job.healthTimer = null;
-    }
     killJob(name);
   }
 }
@@ -2282,7 +2277,10 @@ function registerIpc() {
               resultPayload = JSON.parse(
                 text.slice("<<<INBOUND_RESULT>>>".length)
               );
-              sendToRenderer("inbound-result", resultPayload);
+              // Quiet routine fetches must not broadcast — avoids UI refresh loops
+              if (!quiet) {
+                sendToRenderer("inbound-result", resultPayload);
+              }
             } catch (_err) {
               /* ignore */
             }
@@ -2350,20 +2348,6 @@ function registerIpc() {
     }
   }
 
-  function ensureInboundHealthPoll() {
-    const job = jobs.inbound;
-    if (!job || job.healthTimer) return;
-    // Health only — does not call list/stats (avoids log spam)
-    job.healthTimer = setInterval(async () => {
-      const health = await checkInboundHealth();
-      sendToRenderer("inbound-health", health);
-      if (!health.running && job.proc) {
-        // Process ref may be stale if crashed
-        job.proc = null;
-      }
-    }, 30000);
-  }
-
   ipcMain.handle("inbound:start", async () => {
     const scriptPath = inboundScriptPath();
     if (!fs.existsSync(scriptPath)) {
@@ -2375,7 +2359,6 @@ function registerIpc() {
 
     const existing = await checkInboundHealth();
     if (existing.running) {
-      ensureInboundHealthPoll();
       sendToRenderer("inbound-health", { ...existing, alreadyRunning: true });
       return { ok: true, alreadyRunning: true };
     }
@@ -2390,7 +2373,7 @@ function registerIpc() {
 
     sendToRenderer(
       "inbound-log",
-      `[INFO] Starting inbound webhook: ${PYTHON_EXE} ${scriptPath} start`
+      `[INFO] Starting inbound webhook on port 5678`
     );
 
     const proc = spawn(PYTHON_EXE, [scriptPath, "start"], {
@@ -2400,12 +2383,25 @@ function registerIpc() {
     });
     job.proc = proc;
 
+    // Only forward meaningful webhook lines (not Flask request spam)
     const emitLines = (stream) => {
       const rl = readline.createInterface({
         input: stream,
         crlfDelay: Infinity,
       });
-      rl.on("line", (line) => sendToRenderer("inbound-log", String(line)));
+      rl.on("line", (line) => {
+        const text = String(line);
+        if (
+          text.includes("[ERROR]") ||
+          text.includes("Inbound webhook starting") ||
+          text.includes("Inbound lead #") ||
+          text.includes("pipeline") ||
+          text.includes("Port ") ||
+          text.includes("unavailable")
+        ) {
+          sendToRenderer("inbound-log", text);
+        }
+      });
     };
     if (proc.stdout) emitLines(proc.stdout);
     if (proc.stderr) emitLines(proc.stderr);
@@ -2432,8 +2428,7 @@ function registerIpc() {
       });
     });
 
-    ensureInboundHealthPoll();
-    // Give Flask a moment, then health-check
+    // One-shot health check after Flask boots (no interval)
     setTimeout(async () => {
       const health = await checkInboundHealth();
       sendToRenderer("inbound-health", health);
@@ -2451,9 +2446,8 @@ function registerIpc() {
   });
 
   ipcMain.handle("inbound:checkStatus", async () => {
-    const health = await checkInboundHealth();
-    sendToRenderer("inbound-health", health);
-    return health;
+    // Silent — no CMD logs, no broadcast spam; caller uses return value
+    return checkInboundHealth();
   });
 
   ipcMain.handle("inbound:getAll", async (_event, filters = {}) => {
@@ -2549,10 +2543,8 @@ function registerIpc() {
     try {
       const health = await checkInboundHealth();
       if (health.running) {
-        ensureInboundHealthPoll();
         return { ok: true, alreadyRunning: true };
       }
-      // Reuse inbound:start logic via direct spawn (Flask only — no scheduler)
       const scriptPath = inboundScriptPath();
       if (!fs.existsSync(scriptPath)) return { ok: false, error: "missing inbound_cli" };
       ensurePython();
@@ -2576,7 +2568,17 @@ function registerIpc() {
           input: stream,
           crlfDelay: Infinity,
         });
-        rl.on("line", (line) => sendToRenderer("inbound-log", String(line)));
+        rl.on("line", (line) => {
+          const text = String(line);
+          if (
+            text.includes("[ERROR]") ||
+            text.includes("Inbound webhook starting") ||
+            text.includes("Inbound lead #") ||
+            text.includes("unavailable")
+          ) {
+            sendToRenderer("inbound-log", text);
+          }
+        });
       };
       if (proc.stdout) emitLines(proc.stdout);
       if (proc.stderr) emitLines(proc.stderr);
@@ -2594,10 +2596,6 @@ function registerIpc() {
         });
       });
 
-      ensureInboundHealthPoll();
-      setTimeout(async () => {
-        sendToRenderer("inbound-health", await checkInboundHealth());
-      }, 1500);
       return { ok: true, pid: proc.pid };
     } catch (err) {
       console.error("[WARNING] Inbound webhook auto-start failed:", err);
