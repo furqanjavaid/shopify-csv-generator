@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import sys
 from datetime import datetime
@@ -589,6 +590,131 @@ def extract_brand_name(full_name):
     return name if name else full_name
 
 
+def _issue_bucket(title: str, severity: str) -> str:
+    """Classify an issue into performance / seo / trust / general."""
+    t = str(title or "").strip().lower()
+    sev = str(severity or "").strip().upper()
+    if any(
+        k in t
+        for k in (
+            "pagespeed",
+            "performance",
+            "page speed",
+            "lazy loading",
+            "core web vitals",
+            "load speed",
+        )
+    ):
+        return "performance"
+    if any(
+        k in t
+        for k in (
+            "h1",
+            "seo",
+            "meta title",
+            "meta description",
+            "schema",
+            "structured data",
+            "open graph",
+            "og:",
+            "alt text",
+            "noindex",
+            "robots",
+            "broken",
+        )
+    ):
+        return "seo"
+    if any(
+        k in t
+        for k in (
+            "review",
+            "trust",
+            "return policy",
+            "refund",
+            "conversion",
+            "cart",
+            "checkout",
+        )
+    ):
+        return "trust"
+    # Severity alone does not change bucket for unknown titles
+    _ = sev
+    return "general"
+
+
+def generate_subject_line(brand_name, issues, region="UK") -> str:
+    """
+    Pick one subject line from a pool matching the top audit finding.
+    Seeded by brand_name so regenerating for the same brand stays stable
+    across a single process, while different brands get different lines.
+    """
+    brand = str(brand_name or "").strip() or "your store"
+    # Stable-but-varied: brand seed + lightly vary with issue count
+    issue_list = list(issues or [])
+    seed_material = f"{brand.lower()}|{len(issue_list)}|{region}"
+    rng = random.Random(seed_material)
+
+    perf_pool = [
+        f"{brand} — your store's load speed is costing you sales",
+        f"A quick look at {brand}'s PageSpeed score",
+        f"{brand} — page speed is holding back your Google rankings",
+    ]
+    seo_pool = [
+        f"{brand} — a few SEO fundamentals worth addressing",
+        f"Some on-page SEO observations for {brand}",
+        f"{brand} — your store's search visibility could be stronger",
+    ]
+    trust_pool = [
+        f"{brand} — a few conversion observations from your store",
+        f"Some notes on {brand}'s customer journey",
+    ]
+    general_pool = [
+        f"{brand} — a few things worth fixing on your Shopify store",
+        f"Your Shopify Store — a few observations worth sharing",
+        f"{brand} — some quick wins for your store",
+        f"A few things I noticed on {brand}'s store",
+    ]
+
+    sev_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+    ranked = sorted(
+        issue_list,
+        key=lambda i: sev_rank.get(str(i.get("severity") or "LOW").upper(), 4),
+    )
+
+    has_crit_high_perf = False
+    has_crit_high_seo = False
+    has_crit_high_trust = False
+    has_medium_only = True
+
+    for iss in ranked:
+        sev = str(iss.get("severity") or "LOW").upper()
+        bucket = _issue_bucket(iss.get("title") or "", sev)
+        if sev in ("CRITICAL", "HIGH"):
+            has_medium_only = False
+            if bucket == "performance":
+                has_crit_high_perf = True
+            elif bucket == "seo":
+                has_crit_high_seo = True
+            elif bucket == "trust":
+                has_crit_high_trust = True
+        elif sev not in ("MEDIUM", "LOW"):
+            has_medium_only = False
+
+    if has_crit_high_perf:
+        pool = perf_pool
+    elif has_crit_high_seo:
+        pool = seo_pool
+    elif has_crit_high_trust:
+        pool = trust_pool
+    elif has_medium_only and issue_list:
+        pool = general_pool
+    else:
+        # Mixed / low-only / no issues → general
+        pool = general_pool
+
+    return rng.choice(pool)
+
+
 def generate_proposal_text(lead, audit, region, portfolio_matches, location=""):
     store_name = str((lead or {}).get("name") or "Store").strip() or "Store"
     brand = extract_brand_name(store_name)
@@ -605,6 +731,7 @@ def generate_proposal_text(lead, audit, region, portfolio_matches, location=""):
     solutions_text = _solutions_prose(issues, region)
     portfolio_text = _portfolio_prose(portfolio_matches, region)
     skills_section = get_skills_section(issues, region)
+    subject = generate_subject_line(brand, issues, region)
 
     mention_speed = isinstance(perf, (int, float)) and perf > 0
     if region == "UK" and mention_speed:
@@ -625,7 +752,6 @@ def generate_proposal_text(lead, audit, region, portfolio_matches, location=""):
         findings_line = issues_text
 
     if region == "UK":
-        subject = "Your Shopify Store — A Few Observations Worth Sharing"
         body = f"""Subject: {subject}
 
 Dear {brand} Team,
@@ -651,7 +777,6 @@ sentivo.co.uk | hello@sentivo.co.uk
         return body.strip() + "\n"
 
     if region == "US":
-        subject = f"Quick Note on {domain} — PageSpeed & Conversion Opportunity"
         body = f"""Subject: {subject}
 
 Hi {brand} team,
@@ -677,7 +802,6 @@ sentivo.co.uk | hello@sentivo.co.uk
         return body.strip() + "\n"
 
     if region == "AU":
-        subject = f"Spotted a Few Things on {domain} Worth a Quick Chat About"
         body = f"""Subject: {subject}
 
 Hi {brand} team,
@@ -703,7 +827,6 @@ sentivo.co.uk | hello@sentivo.co.uk
         return body.strip() + "\n"
 
     if region == "EU":
-        subject = f"Shopify Store Optimisation Proposal — {domain}"
         body = f"""Subject: {subject}
 
 Dear {brand} Team,
@@ -729,7 +852,6 @@ sentivo.co.uk | hello@sentivo.co.uk
         return body.strip() + "\n"
 
     # ME / CA / INTL — respectful, relationship-focused
-    subject = f"Store Improvement Proposal for {domain}"
     body = f"""Subject: {subject}
 
 Dear {brand} Team,
