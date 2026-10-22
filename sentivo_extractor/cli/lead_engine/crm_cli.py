@@ -35,6 +35,7 @@ PROPOSAL_FOLDERS = [
 
 VALID_STATUSES = (
     "new",
+    "inbound",
     "audited",
     "proposal_sent",
     "outreach_active",

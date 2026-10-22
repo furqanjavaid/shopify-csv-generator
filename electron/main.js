@@ -88,6 +88,7 @@ const jobs = {
   outreach: { proc: null, stopped: false, meta: {} },
   crm: { proc: null, stopped: false, meta: {}, syncTimer: null },
   retention: { proc: null, stopped: false, meta: {}, dueTimer: null },
+  inbound: { proc: null, stopped: false, meta: {}, healthTimer: null },
   documents: { proc: null, stopped: false, meta: {} },
 };
 
@@ -2319,6 +2320,253 @@ function registerIpc() {
   } catch (_err) {
     /* ignore */
   }
+
+  // ── Lead Engine: Inbound Trap
+  function inboundScriptPath() {
+    return path.join(
+      PROJECT_ROOT,
+      "sentivo_extractor",
+      "cli",
+      "lead_engine",
+      "inbound_cli.py"
+    );
+  }
+
+  function spawnInboundArgs(args) {
+    return new Promise((resolve, reject) => {
+      const scriptPath = inboundScriptPath();
+      if (!fs.existsSync(scriptPath)) {
+        reject(new Error(`inbound_cli.py not found: ${scriptPath}`));
+        return;
+      }
+      ensurePython();
+      const env = { ...process.env };
+      env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+      env.PYTHONUTF8 = "1";
+
+      sendToRenderer(
+        "inbound-log",
+        `[INFO] CMD: ${PYTHON_EXE} ${scriptPath} ${args.join(" ")}`
+      );
+
+      const proc = spawn(PYTHON_EXE, [scriptPath, ...args], {
+        cwd: PROJECT_ROOT,
+        env,
+        windowsHide: true,
+      });
+
+      let resultPayload = null;
+      const emitLines = (stream) => {
+        const rl = readline.createInterface({
+          input: stream,
+          crlfDelay: Infinity,
+        });
+        rl.on("line", (line) => {
+          const text = String(line);
+          if (text.startsWith("<<<INBOUND_RESULT>>>")) {
+            try {
+              resultPayload = JSON.parse(
+                text.slice("<<<INBOUND_RESULT>>>".length)
+              );
+              sendToRenderer("inbound-result", resultPayload);
+            } catch (_err) {
+              /* ignore */
+            }
+            return;
+          }
+          sendToRenderer("inbound-log", text);
+        });
+      };
+      if (proc.stdout) emitLines(proc.stdout);
+      if (proc.stderr) emitLines(proc.stderr);
+
+      proc.on("error", (err) => {
+        sendToRenderer(
+          "inbound-log",
+          `[ERROR] Failed to start Python: ${err.message}`
+        );
+        reject(err);
+      });
+
+      proc.on("close", (code) => {
+        if (code && code !== 0 && !resultPayload) {
+          reject(new Error(`Inbound process exited with code ${code}`));
+          return;
+        }
+        resolve(resultPayload || { ok: true, code });
+      });
+    });
+  }
+
+  async function checkInboundHealth() {
+    try {
+      const http = require("http");
+      return await new Promise((resolve) => {
+        const req = http.get(
+          { hostname: "127.0.0.1", port: 5678, path: "/health", timeout: 2500 },
+          (res) => {
+            let body = "";
+            res.on("data", (chunk) => {
+              body += chunk;
+            });
+            res.on("end", () => {
+              try {
+                const json = JSON.parse(body || "{}");
+                resolve({
+                  ok: res.statusCode === 200 && json.status === "ok",
+                  running: true,
+                  ...json,
+                });
+              } catch (_err) {
+                resolve({ ok: false, running: res.statusCode === 200 });
+              }
+            });
+          }
+        );
+        req.on("error", () => resolve({ ok: false, running: false }));
+        req.on("timeout", () => {
+          req.destroy();
+          resolve({ ok: false, running: false });
+        });
+      });
+    } catch (_err) {
+      return { ok: false, running: false };
+    }
+  }
+
+  function ensureInboundHealthPoll() {
+    const job = jobs.inbound;
+    if (!job || job.healthTimer) return;
+    job.healthTimer = setInterval(async () => {
+      const health = await checkInboundHealth();
+      sendToRenderer("inbound-health", health);
+      if (!health.running && job.proc) {
+        // Process ref may be stale if crashed
+        job.proc = null;
+      }
+    }, 30000);
+  }
+
+  ipcMain.handle("inbound:start", async () => {
+    const scriptPath = inboundScriptPath();
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`inbound_cli.py not found: ${scriptPath}`);
+    }
+    ensurePython();
+    const job = jobs.inbound;
+    if (!job) throw new Error("Unknown job: inbound");
+
+    const existing = await checkInboundHealth();
+    if (existing.running) {
+      ensureInboundHealthPoll();
+      sendToRenderer("inbound-health", { ...existing, alreadyRunning: true });
+      return { ok: true, alreadyRunning: true };
+    }
+    if (job.proc) {
+      throw new Error("Inbound webhook process is already starting.");
+    }
+
+    const env = { ...process.env };
+    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+    env.PYTHONUTF8 = "1";
+    job.stopped = false;
+
+    sendToRenderer(
+      "inbound-log",
+      `[INFO] Starting inbound webhook: ${PYTHON_EXE} ${scriptPath} start`
+    );
+
+    const proc = spawn(PYTHON_EXE, [scriptPath, "start"], {
+      cwd: PROJECT_ROOT,
+      env,
+      windowsHide: true,
+    });
+    job.proc = proc;
+
+    const emitLines = (stream) => {
+      const rl = readline.createInterface({
+        input: stream,
+        crlfDelay: Infinity,
+      });
+      rl.on("line", (line) => sendToRenderer("inbound-log", String(line)));
+    };
+    if (proc.stdout) emitLines(proc.stdout);
+    if (proc.stderr) emitLines(proc.stderr);
+
+    proc.on("error", (err) => {
+      job.proc = null;
+      sendToRenderer(
+        "inbound-log",
+        `[ERROR] Inbound webhook failed: ${err.message}`
+      );
+      sendToRenderer("inbound-health", { ok: false, running: false, error: err.message });
+    });
+
+    proc.on("close", (code) => {
+      const wasStopped = job.stopped;
+      job.proc = null;
+      job.stopped = false;
+      sendToRenderer("inbound-log", `[INFO] Inbound webhook exited (code ${code})`);
+      sendToRenderer("inbound-health", {
+        ok: false,
+        running: false,
+        stopped: wasStopped,
+        code,
+      });
+    });
+
+    ensureInboundHealthPoll();
+    // Give Flask a moment, then health-check
+    setTimeout(async () => {
+      const health = await checkInboundHealth();
+      sendToRenderer("inbound-health", health);
+    }, 1500);
+
+    return { ok: true, pid: proc.pid };
+  });
+
+  ipcMain.handle("inbound:stop", async () => {
+    const job = jobs.inbound;
+    if (job) job.stopped = true;
+    killJob("inbound");
+    sendToRenderer("inbound-health", { ok: false, running: false, stopped: true });
+    return { ok: true };
+  });
+
+  ipcMain.handle("inbound:checkStatus", async () => {
+    const health = await checkInboundHealth();
+    sendToRenderer("inbound-health", health);
+    return health;
+  });
+
+  ipcMain.handle("inbound:getAll", async (_event, filters = {}) => {
+    const args = ["list"];
+    if (filters.status) args.push("--status", String(filters.status));
+    return spawnInboundArgs(args);
+  });
+
+  ipcMain.handle("inbound:getStats", async () => spawnInboundArgs(["stats"]));
+
+  ipcMain.handle("inbound:retry", async (_event, payload = {}) => {
+    const id = Number(payload.id || payload);
+    if (!id) throw new Error("Lead id is required.");
+    return spawnInboundArgs(["retry", "--id", String(id)]);
+  });
+
+  ipcMain.handle("inbound:getDetail", async (_event, payload = {}) => {
+    const id = Number(payload.id || payload);
+    if (!id) throw new Error("Lead id is required.");
+    return spawnInboundArgs(["detail", "--id", String(id)]);
+  });
+
+  ipcMain.handle("inbound:test", async (_event, payload = {}) => {
+    const url = String(payload.url || payload.store_url || "").trim();
+    const email = String(payload.email || "").trim();
+    const brand = String(payload.brand || payload.brand_name || "").trim();
+    if (!url) throw new Error("Store URL is required.");
+    const args = ["test", "--url", url, "--email", email, "--brand", brand];
+    return spawnInboundArgs(args);
+  });
 
   // ── Documents (letterhead / experience letter / stamp)
   function spawnDocumentsJob(scriptRelParts, config) {

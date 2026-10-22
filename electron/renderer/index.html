@@ -868,6 +868,10 @@
             <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>
             Retention
           </button>
+          <button class="nav-item" type="button" data-page="inbound">
+            <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+            Inbound
+          </button>
         </div>
 
         <div class="nav-group">
@@ -1318,7 +1322,7 @@
 
   <script>
     function showPage(pageId) {
-      if (pageId === "crm" || pageId === "retention") {
+      if (pageId === "crm" || pageId === "retention" || pageId === "inbound") {
         document.querySelectorAll(".page").forEach((el) => {
           el.classList.toggle("active", el.id === "page-leads");
         });
@@ -1331,10 +1335,16 @@
           } else {
             window.__leOpenCrmPending = true;
           }
-        } else if (typeof window.__leOpenRetention === "function") {
-          window.__leOpenRetention();
+        } else if (pageId === "retention") {
+          if (typeof window.__leOpenRetention === "function") {
+            window.__leOpenRetention();
+          } else {
+            window.__leOpenRetentionPending = true;
+          }
+        } else if (typeof window.__leOpenInbound === "function") {
+          window.__leOpenInbound();
         } else {
-          window.__leOpenRetentionPending = true;
+          window.__leOpenInboundPending = true;
         }
         return;
       }
@@ -5046,6 +5056,7 @@
       // Step 5: CRM
       const CRM_STATUSES = [
         "new",
+        "inbound",
         "audited",
         "proposal_sent",
         "outreach_active",
@@ -5074,6 +5085,7 @@
         if (s === "won") return "green";
         if (s === "replied" || s === "in_discussion") return "teal";
         if (s === "outreach_active") return "blue";
+        if (s === "inbound") return "teal";
         if (s === "proposal_sent" || s === "audited") return "purple";
         if (s === "lost" || s === "dead") return "red";
         if (s === "new") return "gray";
@@ -5785,6 +5797,382 @@
       if (window.__leOpenRetentionPending) {
         window.__leOpenRetentionPending = false;
         window.__leOpenRetention();
+      }
+
+      // Step 7: Inbound Trap
+      function inboundApi() {
+        const bridge = api();
+        if (bridge && bridge.inbound) return bridge.inbound;
+        if (window.electronAPI && window.electronAPI.inbound) {
+          return window.electronAPI.inbound;
+        }
+        return null;
+      }
+
+      function inStatusLabel(status) {
+        return String(status || "received")
+          .replace(/_/g, " ")
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+      }
+
+      function inStatusClass(status) {
+        const s = String(status || "").toLowerCase();
+        if (s === "received") return "blue";
+        if (s === "auditing") return "yellow pulsing";
+        if (s === "audit_done") return "lightgreen";
+        if (s === "proposal_done") return "green";
+        if (s === "outreach_queued") return "purple";
+        if (s === "failed") return "red";
+        return "gray";
+      }
+
+      function setInboundWebhookUi(health) {
+        const banner = document.getElementById("le-in-webhook-banner");
+        const text = document.getElementById("le-in-webhook-text");
+        const startBtn = document.getElementById("le-in-start");
+        const stopBtn = document.getElementById("le-in-stop");
+        if (!banner || !text) return;
+        const running = !!(health && (health.running || health.ok));
+        banner.classList.toggle("online", running);
+        banner.classList.toggle("offline", !running);
+        text.textContent = running
+          ? "Webhook Active — listening on port 5678"
+          : "Webhook Offline — click Start to activate";
+        if (startBtn) startBtn.disabled = running;
+        if (stopBtn) stopBtn.disabled = !running;
+      }
+
+      function appendInboundLog(line) {
+        const logEl = document.getElementById("le-in-log");
+        if (!logEl) return;
+        const span = document.createElement("span");
+        span.className = "log-line " + logLevelClass(line);
+        span.textContent = String(line);
+        logEl.appendChild(span);
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+
+      async function renderInboundStats() {
+        const ib = inboundApi();
+        if (!ib || !ib.getStats) return;
+        try {
+          const result = await ib.getStats();
+          const stats = (result && result.stats) || {};
+          document.getElementById("le-in-stat-total").textContent = String(
+            stats.total_received != null ? stats.total_received : 0
+          );
+          document.getElementById("le-in-stat-processing").textContent = String(
+            stats.processing != null ? stats.processing : 0
+          );
+          document.getElementById("le-in-stat-completed").textContent = String(
+            stats.completed != null ? stats.completed : 0
+          );
+          document.getElementById("le-in-stat-failed").textContent = String(
+            stats.failed != null ? stats.failed : 0
+          );
+          document.getElementById("le-in-stat-converted").textContent = String(
+            stats.converted != null ? stats.converted : 0
+          );
+        } catch (_err) {
+          /* ignore */
+        }
+      }
+
+      function renderInboundTable(leads) {
+        const tbody = document.getElementById("le-in-tbody");
+        const empty = document.getElementById("le-in-empty");
+        if (!tbody) return;
+        tbody.innerHTML = "";
+        const rows = Array.isArray(leads) ? leads : [];
+        if (!rows.length) {
+          if (empty) empty.style.display = "";
+          return;
+        }
+        if (empty) empty.style.display = "none";
+        rows.forEach((lead) => {
+          const status = lead.status || "received";
+          const failed = status === "failed";
+          const tr = document.createElement("tr");
+          tr.innerHTML =
+            `<td class="le-truncate" title="${escapeHtml(lead.brand_name || "")}">${escapeHtml(lead.brand_name || "—")}</td>` +
+            `<td class="le-truncate" title="${escapeHtml(lead.store_url || "")}"><a class="link" href="${escapeHtml(lead.store_url || "#")}" target="_blank" rel="noopener">${escapeHtml(lead.store_url || "—")}</a></td>` +
+            `<td class="le-truncate" title="${escapeHtml(lead.email || "")}">${escapeHtml(lead.email || "—")}</td>` +
+            `<td class="le-region">${escapeHtml(lead.region || "—")}</td>` +
+            `<td><span class="le-badge le-badge-status ${inStatusClass(status)}">${escapeHtml(inStatusLabel(status))}</span></td>` +
+            `<td>${escapeHtml(crmFmtDate(lead.received_at))}</td>` +
+            `<td>${escapeHtml(crmFmtDate(lead.processed_at))}</td>` +
+            `<td><div class="le-actions">` +
+            `<button class="le-btn-compact" type="button" data-in-view="${lead.id}">Details</button>` +
+            (failed
+              ? `<button class="le-btn-compact" type="button" data-in-retry="${lead.id}">Retry</button>`
+              : "") +
+            (lead.crm_lead_id
+              ? `<button class="le-btn-compact" type="button" data-in-crm="${lead.crm_lead_id}">CRM</button>`
+              : "") +
+            `</div></td>`;
+          tbody.appendChild(tr);
+        });
+      }
+
+      async function refreshInbound() {
+        const ib = inboundApi();
+        if (!ib) return;
+        try {
+          if (ib.checkStatus) {
+            const health = await ib.checkStatus();
+            setInboundWebhookUi(health);
+          }
+          const status =
+            (document.getElementById("le-in-filter-status") || {}).value || "";
+          const result = await ib.getAll(status ? { status } : {});
+          renderInboundTable((result && result.leads) || []);
+          await renderInboundStats();
+        } catch (err) {
+          console.error("Inbound refresh failed", err);
+          appendInboundLog(
+            `[ERROR] ${err && err.message ? err.message : err}`
+          );
+        }
+      }
+
+      window.__leRefreshInbound = refreshInbound;
+
+      function closeInboundModal() {
+        const modal = document.getElementById("le-in-modal");
+        const backdrop = document.getElementById("le-in-modal-backdrop");
+        if (modal) {
+          modal.classList.remove("open");
+          modal.setAttribute("aria-hidden", "true");
+        }
+        if (backdrop) backdrop.classList.remove("open");
+      }
+
+      async function openInboundDetail(leadId) {
+        const ib = inboundApi();
+        if (!ib || !ib.getDetail) {
+          alert("Inbound bridge unavailable. Restart the app.");
+          return;
+        }
+        const result = await ib.getDetail(leadId);
+        const lead = result && result.lead;
+        if (!lead) {
+          alert("Lead not found.");
+          return;
+        }
+        const steps = [
+          ["received", "Received"],
+          ["auditing", "Auditing"],
+          ["audit_done", "Audit done"],
+          ["proposal_done", "Proposal done"],
+          ["outreach_queued", "Outreach queued"],
+        ];
+        const cur = lead.status || "received";
+        const order = {
+          received: 0,
+          auditing: 1,
+          audit_done: 2,
+          proposal_done: 3,
+          outreach_queued: 4,
+          failed: -1,
+        };
+        const curIdx = order[cur] != null ? order[cur] : 0;
+        const stepsHtml = `<ul class="le-crm-timeline">${steps
+          .map(([key, label], idx) => {
+            let icon = "⏳";
+            if (cur === "failed" && idx >= (order[lead.last_step] || 0)) {
+              icon = idx === 0 ? "✅" : "—";
+            } else if (cur === "failed") {
+              icon = idx < 1 ? "✅" : "❌";
+            } else if (idx < curIdx) icon = "✅";
+            else if (idx === curIdx) icon = cur === "auditing" ? "⏳" : "✅";
+            else icon = "·";
+            return `<li><span class="le-crm-ico">${icon}</span><div><strong>${escapeHtml(
+              label
+            )}</strong></div></li>`;
+          })
+          .join("")}</ul>`;
+
+        const auditBtn = lead.audit_pdf_path
+          ? `<button class="btn-outline" type="button" data-in-open="${escapeHtml(
+              lead.audit_pdf_path
+            )}">Open Audit PDF →</button>`
+          : `<p class="card-caption">No audit PDF yet.</p>`;
+        const propBtn = lead.proposal_pdf_path
+          ? `<button class="btn-outline" type="button" data-in-open="${escapeHtml(
+              lead.proposal_pdf_path
+            )}">Open Proposal PDF →</button>`
+          : `<p class="card-caption">No proposal PDF yet.</p>`;
+
+        const body =
+          `<div class="le-crm-section"><h3>Store</h3><div class="le-crm-meta">` +
+          `<div><span>Brand</span><strong>${escapeHtml(lead.brand_name || "—")}</strong></div>` +
+          `<div><span>URL</span><strong>${escapeHtml(lead.store_url || "—")}</strong></div>` +
+          `<div><span>Email</span><strong>${escapeHtml(lead.email || "—")}</strong></div>` +
+          `<div><span>Region</span><strong>${escapeHtml(lead.region || "—")}</strong></div>` +
+          `<div><span>Status</span><strong>${escapeHtml(inStatusLabel(lead.status))}</strong></div>` +
+          `</div></div>` +
+          `<div class="le-crm-section"><h3>Pipeline</h3>${stepsHtml}</div>` +
+          `<div class="le-crm-section"><h3>Files</h3><div class="btn-row">${auditBtn}${propBtn}</div></div>` +
+          (lead.error_log
+            ? `<div class="le-crm-section"><h3>Error log</h3><pre style="white-space:pre-wrap;font-size:12px;background:#F5F5F5;padding:10px;border-radius:8px;border:1px solid var(--border)">${escapeHtml(
+                lead.error_log
+              )}</pre></div>`
+            : "") +
+          (lead.status === "failed"
+            ? `<div class="btn-row"><button class="btn-primary" type="button" id="le-in-modal-retry">Retry Pipeline →</button></div>`
+            : "");
+
+        document.getElementById("le-in-modal-title").textContent =
+          lead.brand_name || "Inbound Lead";
+        document.getElementById("le-in-modal-sub").textContent =
+          inStatusLabel(lead.status) + " · #" + lead.id;
+        document.getElementById("le-in-modal-body").innerHTML = body;
+        document.getElementById("le-in-modal").classList.add("open");
+        document.getElementById("le-in-modal").setAttribute("aria-hidden", "false");
+        document.getElementById("le-in-modal-backdrop").classList.add("open");
+
+        document.getElementById("le-in-modal-body").onclick = async (ev) => {
+          const t = ev.target;
+          if (!t || !t.getAttribute) return;
+          if (t.getAttribute("data-in-open") && api() && api().openPath) {
+            api().openPath(t.getAttribute("data-in-open"));
+          }
+          if (t.id === "le-in-modal-retry") {
+            appendInboundLog(`[INFO] Retrying inbound #${lead.id}…`);
+            await ib.retry(lead.id);
+            closeInboundModal();
+            await refreshInbound();
+          }
+        };
+      }
+
+      document.getElementById("le-in-modal-close").addEventListener("click", closeInboundModal);
+      document
+        .getElementById("le-in-modal-backdrop")
+        .addEventListener("click", closeInboundModal);
+
+      document.getElementById("le-in-tbody").addEventListener("click", async (e) => {
+        const t = e.target;
+        if (!t || !t.getAttribute) return;
+        const ib = inboundApi();
+        if (!ib) {
+          alert("Inbound bridge unavailable. Restart the app.");
+          return;
+        }
+        if (t.hasAttribute("data-in-view")) {
+          await openInboundDetail(parseInt(t.getAttribute("data-in-view"), 10));
+          return;
+        }
+        if (t.hasAttribute("data-in-retry")) {
+          const id = parseInt(t.getAttribute("data-in-retry"), 10);
+          appendInboundLog(`[INFO] Retrying inbound #${id}…`);
+          await ib.retry(id);
+          await refreshInbound();
+          return;
+        }
+        if (t.hasAttribute("data-in-crm")) {
+          const crmId = parseInt(t.getAttribute("data-in-crm"), 10);
+          leUnlockStep("crm");
+          leShowStep("crm");
+          if (typeof window.__leRefreshCrm === "function") {
+            await window.__leRefreshCrm(true);
+          }
+          if (typeof openCrmDetail === "function") {
+            await openCrmDetail(crmId);
+          }
+        }
+      });
+
+      document.getElementById("le-in-start").addEventListener("click", async () => {
+        const ib = inboundApi();
+        if (!ib || !ib.start) {
+          alert("Inbound bridge unavailable. Restart the app.");
+          return;
+        }
+        try {
+          appendInboundLog("[INFO] Starting webhook on port 5678…");
+          await ib.start();
+          setTimeout(() => refreshInbound(), 1600);
+        } catch (err) {
+          appendInboundLog(`[ERROR] ${err && err.message ? err.message : err}`);
+          setInboundWebhookUi({ running: false });
+        }
+      });
+
+      document.getElementById("le-in-stop").addEventListener("click", async () => {
+        const ib = inboundApi();
+        if (!ib || !ib.stop) return;
+        await ib.stop();
+        setInboundWebhookUi({ running: false });
+        appendInboundLog("[WARNING] Webhook stop requested.");
+      });
+
+      document.getElementById("le-in-refresh").addEventListener("click", () =>
+        refreshInbound()
+      );
+      document.getElementById("le-in-filter-status").addEventListener("change", () =>
+        refreshInbound()
+      );
+
+      document.getElementById("le-in-test-submit").addEventListener("click", async () => {
+        const ib = inboundApi();
+        if (!ib || !ib.test) {
+          alert("Inbound bridge unavailable. Restart the app.");
+          return;
+        }
+        const brand = document.getElementById("le-in-test-brand").value.trim();
+        const email = document.getElementById("le-in-test-email").value.trim();
+        const url = document.getElementById("le-in-test-url").value.trim();
+        if (!url) {
+          alert("Store URL is required.");
+          return;
+        }
+        try {
+          appendInboundLog(`[INFO] Simulating inbound lead: ${url}`);
+          const result = await ib.test({ brand, email, url });
+          appendInboundLog(
+            `[INFO] Queued inbound #${result && result.id ? result.id : "?"} — pipeline running in background`
+          );
+          await refreshInbound();
+          // Poll while processing
+          let polls = 0;
+          const timer = setInterval(async () => {
+            polls += 1;
+            await refreshInbound();
+            if (polls >= 40) clearInterval(timer);
+          }, 5000);
+        } catch (err) {
+          appendInboundLog(`[ERROR] ${err && err.message ? err.message : err}`);
+        }
+      });
+
+      if (api() && api().onInboundLog) {
+        api().onInboundLog((line) => appendInboundLog(line));
+      }
+      if (api() && api().onInboundHealth) {
+        api().onInboundHealth((health) => setInboundWebhookUi(health));
+      }
+      if (api() && api().onInboundResult) {
+        api().onInboundResult(() => refreshInbound());
+      }
+
+      document.querySelectorAll(".le-tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (btn.dataset.leStep === "inbound" && !btn.disabled) {
+            refreshInbound();
+          }
+        });
+      });
+
+      window.__leOpenInbound = function openInboundFromNav() {
+        leUnlockStep("inbound");
+        leShowStep("inbound");
+        refreshInbound();
+      };
+
+      if (window.__leOpenInboundPending) {
+        window.__leOpenInboundPending = false;
+        window.__leOpenInbound();
       }
     }
 

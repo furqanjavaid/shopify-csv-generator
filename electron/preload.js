@@ -42,6 +42,17 @@ const retentionBridge = {
   startScheduler: () => ipcRenderer.invoke("retention:start-scheduler"),
 };
 
+const inboundBridge = {
+  start: () => ipcRenderer.invoke("inbound:start"),
+  stop: () => ipcRenderer.invoke("inbound:stop"),
+  checkStatus: () => ipcRenderer.invoke("inbound:checkStatus"),
+  getAll: (filters) => ipcRenderer.invoke("inbound:getAll", filters || {}),
+  getStats: () => ipcRenderer.invoke("inbound:getStats"),
+  retry: (id) => ipcRenderer.invoke("inbound:retry", { id }),
+  getDetail: (id) => ipcRenderer.invoke("inbound:getDetail", { id }),
+  test: (payload) => ipcRenderer.invoke("inbound:test", payload || {}),
+};
+
 contextBridge.exposeInMainWorld("sentivo", {
   runScraper: (config) => ipcRenderer.invoke("run-scraper", config),
   stopScraper: () => ipcRenderer.invoke("stop-scraper"),
@@ -156,6 +167,10 @@ contextBridge.exposeInMainWorld("sentivo", {
   retention: retentionBridge,
   onRetentionLog: (cb) => subscribe("retention-log", cb),
   onRetentionResult: (cb) => subscribe("retention-result", cb),
+  inbound: inboundBridge,
+  onInboundLog: (cb) => subscribe("inbound-log", cb),
+  onInboundResult: (cb) => subscribe("inbound-result", cb),
+  onInboundHealth: (cb) => subscribe("inbound-health", cb),
   runStoreAuditor: (config) => ipcRenderer.invoke("run-store-auditor", config),
   stopStoreAuditor: () => ipcRenderer.send("stop-store-auditor"),
   onStoreAuditorLog: (cb) => subscribe("store-auditor-log", cb),
@@ -175,4 +190,5 @@ contextBridge.exposeInMainWorld("sentivo", {
 contextBridge.exposeInMainWorld("electronAPI", {
   crm: crmBridge,
   retention: retentionBridge,
+  inbound: inboundBridge,
 });

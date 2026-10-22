@@ -646,6 +646,61 @@
     font-size: 13px;
     font-weight: 700;
   }
+
+  /* Inbound */
+  .le-in-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin: 0 0 14px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: #F5F5F5;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--heading);
+  }
+
+  .le-in-banner.online {
+    border-color: #2E7D32;
+    background: rgba(46, 125, 50, 0.08);
+    color: #1B5E20;
+  }
+
+  .le-in-banner.offline {
+    border-color: #C62828;
+    background: rgba(198, 40, 40, 0.08);
+    color: #B71C1C;
+  }
+
+  .le-badge-status.yellow { background: #F9A825; }
+  .le-badge-status.lightgreen { background: #7CB342; }
+  .le-badge-status.pulsing {
+    animation: le-pulse 1.4s ease-in-out infinite;
+  }
+
+  @keyframes le-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.55; }
+  }
+
+  .le-in-test-card {
+    margin-top: 18px;
+    padding-top: 4px;
+  }
+
+  .le-in-test-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  @media (max-width: 900px) {
+    .le-in-test-grid { grid-template-columns: 1fr; }
+  }
 </style>
 
 <header>
@@ -1048,6 +1103,7 @@
             <select class="select" id="le-crm-filter-status">
               <option value="">All statuses</option>
               <option value="new">New</option>
+              <option value="inbound">Inbound</option>
               <option value="audited">Audited</option>
               <option value="proposal_sent">Proposal Sent</option>
               <option value="outreach_active">Outreach Active</option>
@@ -1192,19 +1248,118 @@
     <!-- STEP 7: Inbound Trap -->
     <div class="le-panel" id="le-panel-inbound">
       <section class="card">
-        <h2 class="card-title">Inbound Trap</h2>
-        <p class="card-caption">Free public audit page — leads come to you automatically</p>
-        <div class="result-row"><span>Status</span><strong id="le-inbound-status">Not configured</strong></div>
-        <div class="result-row"><span>Leads Captured</span><strong id="le-inbound-leads">0</strong></div>
-        <div class="result-row"><span>Public URL</span><strong id="le-inbound-url">—</strong></div>
-        <label class="field-label" for="le-inbound-domain">Your Website Domain</label>
-        <input class="input" id="le-inbound-domain" type="text" placeholder="https://sentivo.co.uk" />
-        <div class="btn-row">
-          <button class="btn-primary" type="button" id="le-inbound-setup">Setup Inbound Page →</button>
-          <button class="btn-outline" type="button" id="le-inbound-view">View Captured Leads →</button>
+        <div class="le-card-header">
+          <div>
+            <h2 class="card-title">Inbound Trap</h2>
+            <p class="card-caption">Free-audit form → audit → proposal → outreach — zero manual work</p>
+          </div>
+          <div class="btn-row" style="margin:0">
+            <button class="btn-outline" type="button" id="le-in-refresh">Refresh →</button>
+          </div>
         </div>
-        <p class="card-caption mt-12">The inbound trap embeds a free audit widget on your website. Visitors enter their Shopify URL, get a basic report, and their contact is captured automatically into your CRM.</p>
+
+        <div class="le-in-banner offline" id="le-in-webhook-banner">
+          <span id="le-in-webhook-text">Webhook Offline — click Start to activate</span>
+          <div class="btn-row" style="margin:0">
+            <button class="btn-primary" type="button" id="le-in-start">Start Webhook →</button>
+            <button class="btn-stop" type="button" id="le-in-stop" disabled>Stop →</button>
+          </div>
+        </div>
+
+        <div class="le-status-row">
+          <div class="le-stat-card">
+            <span class="le-status-label">Total Received</span>
+            <span class="le-status-val" id="le-in-stat-total">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Processing</span>
+            <span class="le-status-val" id="le-in-stat-processing">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Completed</span>
+            <span class="le-status-val" id="le-in-stat-completed">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Failed</span>
+            <span class="le-status-val" id="le-in-stat-failed">0</span>
+          </div>
+          <div class="le-stat-card">
+            <span class="le-status-label">Converted to Won</span>
+            <span class="le-status-val" id="le-in-stat-converted">0</span>
+          </div>
+        </div>
+
+        <div class="le-crm-filters">
+          <div class="field">
+            <label class="field-label" for="le-in-filter-status">Status</label>
+            <select class="select" id="le-in-filter-status">
+              <option value="">All statuses</option>
+              <option value="received">Received</option>
+              <option value="auditing">Auditing</option>
+              <option value="audit_done">Audit Done</option>
+              <option value="proposal_done">Proposal Done</option>
+              <option value="outreach_queued">Outreach Queued</option>
+              <option value="failed">Failed</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="le-table-wrap">
+          <table class="le-table" id="le-in-table">
+            <thead>
+              <tr>
+                <th style="width:12%">Brand</th>
+                <th style="width:16%">Store URL</th>
+                <th style="width:14%">Email</th>
+                <th style="width:7%">Region</th>
+                <th style="width:12%">Status</th>
+                <th style="width:12%">Received</th>
+                <th style="width:12%">Processed</th>
+                <th style="width:15%">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="le-in-tbody"></tbody>
+          </table>
+        </div>
+        <div class="empty-row le-empty" id="le-in-empty">No inbound leads yet. Start the webhook or use the test form below.</div>
       </section>
+
+      <section class="card le-in-test-card">
+        <h2 class="card-title">Test Form</h2>
+        <p class="card-caption">Simulate a free-audit submission without the website</p>
+        <div class="le-in-test-grid">
+          <div class="field">
+            <label class="field-label" for="le-in-test-brand">Brand Name</label>
+            <input class="input" id="le-in-test-brand" type="text" placeholder="Store Name" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="le-in-test-email">Email</label>
+            <input class="input" id="le-in-test-email" type="email" placeholder="owner@store.com" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="le-in-test-url">Store URL</label>
+            <input class="input" id="le-in-test-url" type="text" placeholder="https://somestore.com" />
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn-primary" type="button" id="le-in-test-submit">Simulate Inbound Lead →</button>
+        </div>
+        <div class="log" id="le-in-log" style="margin-top:12px">
+          <span class="log-line">Webhook idle. Point your tunnel at http://localhost:5678/inbound</span>
+        </div>
+      </section>
+    </div>
+
+    <div class="le-ret-modal-backdrop" id="le-in-modal-backdrop"></div>
+    <div class="le-ret-modal" id="le-in-modal" role="dialog" aria-modal="true" aria-hidden="true">
+      <div class="le-ret-modal-header">
+        <div>
+          <h2 class="card-title" id="le-in-modal-title" style="border:0;padding:0;margin:0">Inbound Lead</h2>
+          <p class="card-caption" id="le-in-modal-sub" style="margin:4px 0 0">—</p>
+        </div>
+        <button class="le-btn-compact" type="button" id="le-in-modal-close">Close</button>
+      </div>
+      <div class="le-ret-modal-body" id="le-in-modal-body"></div>
     </div>
 
 </div>
