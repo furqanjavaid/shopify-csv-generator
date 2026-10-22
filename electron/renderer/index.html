@@ -4091,9 +4091,26 @@
         });
       });
 
+      const LE_CAMPAIGN_STORAGE_KEY = "sentivo.le.campaignId";
+      const LE_STEP_NUMBERS = {
+        finder: "1",
+        auditor: "2",
+        proposal: "3",
+        outreach: "4",
+        crm: "5",
+        retention: "6",
+        inbound: "7",
+      };
+      let leCurrentCampaignId = null;
+
       function leUnlockStep(stepId) {
         const btn = document.querySelector(`[data-le-step="${stepId}"]`);
         if (btn) btn.disabled = false;
+      }
+
+      function leLockStep(stepId) {
+        const btn = document.querySelector(`[data-le-step="${stepId}"]`);
+        if (btn) btn.disabled = true;
       }
 
       function leMarkDone(stepId) {
@@ -4105,78 +4122,154 @@
         }
       }
 
-      async function leRestoreUnlocksFromDb() {
-        // Steps 6 + 7 always available (sidebar already bypasses locks)
-        leUnlockStep("retention");
-        leUnlockStep("inbound");
-
-        const bridge = api();
-        if (!bridge) return;
-
-        const apply = (u) => {
-          if (!u) return;
-          if (u.auditor) {
-            leMarkDone("finder");
-            leUnlockStep("auditor");
-          }
-          if (u.proposal) {
-            leMarkDone("auditor");
-            leUnlockStep("auditor");
-            leUnlockStep("proposal");
-          }
-          if (u.outreach) {
-            leMarkDone("proposal");
-            leUnlockStep("auditor");
-            leUnlockStep("proposal");
-            leUnlockStep("outreach");
-          }
-          if (u.crm) {
-            leMarkDone("outreach");
-            leUnlockStep("auditor");
-            leUnlockStep("proposal");
-            leUnlockStep("outreach");
-            leUnlockStep("crm");
-          }
-          if (u.retention) leUnlockStep("retention");
-          if (u.inbound) leUnlockStep("inbound");
-        };
-
-        if (typeof bridge.checkLeadEngineUnlocks === "function") {
-          try {
-            const result = await bridge.checkLeadEngineUnlocks({});
-            apply(result && result.unlocks);
-          } catch (_err) {}
+      function leClearDone(stepId) {
+        const btn = document.querySelector(`[data-le-step="${stepId}"]`);
+        if (!btn) return;
+        btn.classList.remove("done");
+        const num = btn.querySelector(".le-step-num");
+        if (num && LE_STEP_NUMBERS[stepId]) {
+          num.textContent = LE_STEP_NUMBERS[stepId];
         }
+      }
 
+      function leGetStoredCampaignId() {
         try {
-          if (bridge.outreachStatus) {
-            const o = await bridge.outreachStatus();
-            if (((o && o.leads) || []).length > 0) {
-              apply({ auditor: true, proposal: true, outreach: true });
-            }
-          }
-        } catch (_err) {}
+          const raw = localStorage.getItem(LE_CAMPAIGN_STORAGE_KEY);
+          const id = parseInt(raw || "", 10);
+          return id > 0 ? id : null;
+        } catch (_err) {
+          return null;
+        }
+      }
+
+      function leSetStoredCampaignId(id) {
         try {
-          if (bridge.crmGetStats) {
-            const c = await bridge.crmGetStats();
-            const total =
-              (c && c.stats && c.stats.total_leads) ||
-              (c && c.total_leads) ||
-              0;
-            if (Number(total) > 0) {
-              apply({
-                auditor: true,
-                proposal: true,
-                outreach: true,
-                crm: true,
-              });
-            }
-          }
+          if (id) localStorage.setItem(LE_CAMPAIGN_STORAGE_KEY, String(id));
+          else localStorage.removeItem(LE_CAMPAIGN_STORAGE_KEY);
         } catch (_err) {}
       }
 
-      // Restore unlocks as soon as Lead Engine UI wires up
-      leRestoreUnlocksFromDb();
+      /** Baseline locks — finder + CRM/Retention/Inbound available; pipeline 2–4 locked. */
+      function leResetCampaignStepLocks() {
+        ["finder", "auditor", "proposal", "outreach", "crm", "retention", "inbound"].forEach(
+          (s) => leClearDone(s)
+        );
+        leUnlockStep("finder");
+        leUnlockStep("crm");
+        leUnlockStep("retention");
+        leUnlockStep("inbound");
+        ["auditor", "proposal", "outreach"].forEach((s) => leLockStep(s));
+        // Stay on finder if current tab got locked
+        const active = document.querySelector(".le-tab-btn.active");
+        if (active && active.disabled) leShowStep("finder");
+      }
+
+      /**
+       * Apply campaign progress flags to step tabs.
+       * New campaign (all false) → only Step 1 unlocked (+ CRM/Retention/Inbound always).
+       */
+      function leApplyCampaignProgress(progress) {
+        leResetCampaignStepLocks();
+        // Always available once a campaign is in session
+        leUnlockStep("finder");
+        leUnlockStep("crm");
+        leUnlockStep("retention");
+        leUnlockStep("inbound");
+
+        const p = progress || {};
+        if (p.step1) {
+          leMarkDone("finder");
+          leUnlockStep("auditor");
+        }
+        if (p.step2) {
+          leMarkDone("auditor");
+          leUnlockStep("auditor");
+          leUnlockStep("proposal");
+        }
+        if (p.step3) {
+          leMarkDone("proposal");
+          leUnlockStep("auditor");
+          leUnlockStep("proposal");
+          leUnlockStep("outreach");
+        }
+        if (p.step4) {
+          leMarkDone("outreach");
+          leUnlockStep("auditor");
+          leUnlockStep("proposal");
+          leUnlockStep("outreach");
+        }
+      }
+
+      async function leLoadCampaignProgress(campaignId) {
+        const id = parseInt(campaignId, 10);
+        if (!id) {
+          leCurrentCampaignId = null;
+          leSetStoredCampaignId(null);
+          leResetCampaignStepLocks();
+          return null;
+        }
+        leCurrentCampaignId = id;
+        leSetStoredCampaignId(id);
+        const bridge = api();
+        const camp = campaignApi();
+        const fetchProgress =
+          (camp && camp.getProgress) ||
+          (bridge && bridge.getCampaignProgress) ||
+          null;
+        if (!fetchProgress) {
+          // Campaign selected but no IPC — unlock Step 1 + always-on steps only
+          leApplyCampaignProgress({
+            step1: false,
+            step2: false,
+            step3: false,
+            step4: false,
+          });
+          return null;
+        }
+        try {
+          const prog = await fetchProgress(id);
+          leApplyCampaignProgress(prog || {});
+          return prog;
+        } catch (_err) {
+          leApplyCampaignProgress({
+            step1: false,
+            step2: false,
+            step3: false,
+            step4: false,
+          });
+          return null;
+        }
+      }
+
+      async function leSelectCampaign(campaignId, opts) {
+        const options = opts || {};
+        const id = parseInt(campaignId, 10);
+        if (!id) return;
+        const sel = document.getElementById("le-campaign-select");
+        const modeExisting = document.getElementById("le-campaign-mode-existing");
+        const modeNew = document.getElementById("le-campaign-mode-new");
+        if (modeExisting) modeExisting.checked = true;
+        if (modeNew) modeNew.checked = false;
+        const newWrap = document.getElementById("le-campaign-new-wrap");
+        const existWrap = document.getElementById("le-campaign-existing-wrap");
+        if (newWrap) newWrap.style.display = "none";
+        if (existWrap) existWrap.style.display = "";
+        if (sel) {
+          if (![...sel.options].some((o) => o.value === String(id))) {
+            // Ensure option exists after create
+            const opt = document.createElement("option");
+            opt.value = String(id);
+            opt.textContent = options.label || `Campaign #${id}`;
+            sel.appendChild(opt);
+          }
+          sel.value = String(id);
+        }
+        await leLoadCampaignProgress(id);
+        if (typeof leUpdateFinderRunEnabled === "function") leUpdateFinderRunEnabled();
+      }
+
+      // Start locked — campaign selection drives unlocks (not global DB)
+      leResetCampaignStepLocks();
 
       // Timer helpers
       function leStartTimer(timerRef, startedAtRef, badgeId) {
@@ -4370,6 +4463,7 @@
               }
             }
             if (typeof leRefreshFinderCampaigns === "function") leRefreshFinderCampaigns();
+            if (leCurrentCampaignId) leLoadCampaignProgress(leCurrentCampaignId);
           } else {
             document.getElementById("le-finder-status").textContent = "Failed";
             appendLog(leFinderLog, `[ERROR] Lead Finder exited with code ${code}.`);
@@ -4440,7 +4534,7 @@
         const sel = document.getElementById("le-campaign-select");
         const camp = campaignApi();
         if (!sel || !camp || !camp.list) return;
-        const prev = sel.value;
+        const prev = sel.value || String(leCurrentCampaignId || leGetStoredCampaignId() || "");
         try {
           const res = await camp.list({ activeOnly: true });
           const rows = (res && res.campaigns) || [];
@@ -4451,7 +4545,9 @@
             opt.textContent = `${c.name} (${c.leads_count || 0} leads)`;
             sel.appendChild(opt);
           });
-          if (prev) sel.value = prev;
+          if (prev && [...sel.options].some((o) => o.value === String(prev))) {
+            sel.value = String(prev);
+          }
         } catch (_err) {
           /* ignore */
         }
@@ -4464,6 +4560,7 @@
         const newWrap = document.getElementById("le-campaign-new-wrap");
         const existWrap = document.getElementById("le-campaign-existing-wrap");
         const nameInput = document.getElementById("le-campaign-name");
+        const sel = document.getElementById("le-campaign-select");
         const syncMode = () => {
           const mode = leFinderCampaignMode();
           if (newWrap) newWrap.style.display = mode === "new" ? "" : "none";
@@ -4473,32 +4570,58 @@
             if (!nameInput.dataset.touched) {
               nameInput.value = leSuggestCampaignName();
             }
+            // New campaign draft → only Step 1 until created/saved
+            leCurrentCampaignId = null;
+            leResetCampaignStepLocks();
+            leUnlockStep("crm");
+            leUnlockStep("retention");
+            leUnlockStep("inbound");
+          } else if (mode === "existing" && sel && sel.value) {
+            leLoadCampaignProgress(sel.value);
           }
           leUpdateFinderRunEnabled();
         };
         if (modeNew) modeNew.addEventListener("change", syncMode);
         if (modeExisting) modeExisting.addEventListener("change", syncMode);
-        ["le-industry", "le-location", "le-campaign-name", "le-campaign-select"].forEach(
-          (id) => {
-            const el = document.getElementById(id);
-            if (!el) return;
-            el.addEventListener("input", () => {
-              if (id === "le-campaign-name") el.dataset.touched = "1";
-              if (
-                (id === "le-industry" || id === "le-location") &&
-                nameInput &&
-                !nameInput.dataset.touched &&
-                leFinderCampaignMode() === "new"
-              ) {
-                nameInput.value = leSuggestCampaignName();
-              }
-              leUpdateFinderRunEnabled();
-            });
-            el.addEventListener("change", leUpdateFinderRunEnabled);
-          }
-        );
+        if (sel) {
+          sel.addEventListener("change", () => {
+            const id = parseInt(sel.value || "", 10);
+            if (id) leLoadCampaignProgress(id);
+            else {
+              leCurrentCampaignId = null;
+              leSetStoredCampaignId(null);
+              leResetCampaignStepLocks();
+              leUnlockStep("crm");
+              leUnlockStep("retention");
+              leUnlockStep("inbound");
+            }
+            leUpdateFinderRunEnabled();
+          });
+        }
+        ["le-industry", "le-location", "le-campaign-name"].forEach((id) => {
+          const el = document.getElementById(id);
+          if (!el) return;
+          el.addEventListener("input", () => {
+            if (id === "le-campaign-name") el.dataset.touched = "1";
+            if (
+              (id === "le-industry" || id === "le-location") &&
+              nameInput &&
+              !nameInput.dataset.touched &&
+              leFinderCampaignMode() === "new"
+            ) {
+              nameInput.value = leSuggestCampaignName();
+            }
+            leUpdateFinderRunEnabled();
+          });
+          el.addEventListener("change", leUpdateFinderRunEnabled);
+        });
         syncMode();
-        leRefreshFinderCampaigns();
+        leRefreshFinderCampaigns().then(async () => {
+          const stored = leGetStoredCampaignId();
+          if (stored) {
+            await leSelectCampaign(stored);
+          }
+        });
       }
 
       leWireFinderCampaignUi();
@@ -4562,12 +4685,18 @@
               `[INFO] Campaign #${campaignId} ready (${(created && created.slug) || ""}).`
             );
             await leRefreshFinderCampaigns();
+            await leSelectCampaign(campaignId, {
+              label: name + " (0 leads)",
+            });
           }
         } catch (err) {
           alert(err && err.message ? err.message : String(err));
           leUpdateFinderRunEnabled();
           return;
         }
+
+        // Persist + refresh unlocks for the campaign about to run
+        await leLoadCampaignProgress(campaignId);
 
         appendLog(leFinderLog, "[INFO] Starting Lead Finder…");
         leLeads = [];
@@ -4634,11 +4763,12 @@
         if (result && result.ok === false) alert(result.error || "Could not open file.");
       });
 
-      // Proceed buttons — unlock next step
+      // Proceed buttons — unlock next step (session) + refresh campaign progress
       document.getElementById("le-finder-next").addEventListener("click", () => {
         leMarkDone("finder");
         leUnlockStep("auditor");
         leShowStep("auditor");
+        if (leCurrentCampaignId) leLoadCampaignProgress(leCurrentCampaignId);
       });
 
       // Step 2: Store Auditor → Python backend
@@ -4854,6 +4984,7 @@
         leMarkDone("auditor");
         leUnlockStep("proposal");
         leShowStep("proposal");
+        if (leCurrentCampaignId) leLoadCampaignProgress(leCurrentCampaignId);
       });
 
       // Step 3: Proposal Generator → Python backend
@@ -5165,6 +5296,7 @@
         if (typeof window.__leRefreshOutreach === "function") {
           window.__leRefreshOutreach();
         }
+        if (leCurrentCampaignId) leLoadCampaignProgress(leCurrentCampaignId);
       });
 
       // Step 4: Outreach Engine
@@ -5402,6 +5534,7 @@
         if (typeof window.__leRefreshCrm === "function") {
           window.__leRefreshCrm(true);
         }
+        if (leCurrentCampaignId) leLoadCampaignProgress(leCurrentCampaignId);
       });
 
       // Step 5: CRM

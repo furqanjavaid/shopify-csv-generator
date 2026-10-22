@@ -2648,6 +2648,34 @@ conn.close()
     return spawnCampaignArgs(["archive", "--id", String(id)]);
   });
 
+  /**
+   * Campaign-scoped Lead Engine step progress.
+   * Returns { step1, step2, step3, step4 } booleans for unlock UI.
+   */
+  async function getCampaignProgress(campaignId) {
+    const id = Number(campaignId);
+    if (!id) {
+      return {
+        ok: true,
+        campaign_id: null,
+        step1: false,
+        step2: false,
+        step3: false,
+        step4: false,
+      };
+    }
+    return spawnCampaignArgs(["progress", "--id", String(id)]);
+  }
+
+  ipcMain.handle("campaign:getProgress", async (_event, payload = {}) => {
+    const id = Number(
+      (payload && typeof payload === "object"
+        ? payload.campaignId || payload.campaign_id || payload.id
+        : payload) || 0
+    );
+    return getCampaignProgress(id);
+  });
+
   // ── Lead Engine: Retention Monitor
   function retentionScriptPath() {
     return path.join(

@@ -350,6 +350,126 @@ def archive_campaign(campaign_id: int) -> bool:
     return ok
 
 
+def _count_campaign_folder_files(slug: str, sub: str, prefixes: tuple[str, ...]) -> int:
+    if not slug:
+        return 0
+    try:
+        folder = Path(_campaign_folder(slug)) / sub
+        if not folder.is_dir():
+            return 0
+        n = 0
+        for p in folder.rglob("*"):
+            if not p.is_file():
+                continue
+            lower = p.name.lower()
+            if any(lower.startswith(pref) for pref in prefixes):
+                n += 1
+        return n
+    except Exception:
+        return 0
+
+
+def get_campaign_progress(campaign_id: int) -> dict:
+    """
+    Campaign-scoped step progress for Lead Engine unlocks.
+    step1 = leads exist, step2 = audits, step3 = proposals, step4 = outreach.
+    """
+    ensure_schema()
+    camp = get_campaign(int(campaign_id))
+    if not camp:
+        return {
+            "ok": False,
+            "error": "Campaign not found",
+            "campaign_id": campaign_id,
+            "step1": False,
+            "step2": False,
+            "step3": False,
+            "step4": False,
+        }
+
+    cid = int(camp["id"])
+    slug = str(camp.get("slug") or "")
+
+    with _conn() as conn:
+        leads_count = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM leads WHERE campaign_id = ?",
+                (cid,),
+            ).fetchone()["c"]
+            or 0
+        )
+        audit_count = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) AS c FROM leads
+                WHERE campaign_id = ?
+                  AND (
+                    audit_score IS NOT NULL
+                    OR (
+                      audit_issues_json IS NOT NULL
+                      AND TRIM(audit_issues_json) != ''
+                      AND TRIM(audit_issues_json) != '[]'
+                    )
+                    OR lower(COALESCE(status, '')) IN (
+                      'audited', 'proposal_sent', 'outreach_active',
+                      'replied', 'in_discussion', 'won'
+                    )
+                  )
+                """,
+                (cid,),
+            ).fetchone()["c"]
+            or 0
+        )
+        proposal_count = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) AS c FROM leads
+                WHERE campaign_id = ?
+                  AND proposal_pdf_path IS NOT NULL
+                  AND TRIM(proposal_pdf_path) != ''
+                """,
+                (cid,),
+            ).fetchone()["c"]
+            or 0
+        )
+
+    outreach_count = 0
+    try:
+        with _conn(OUTREACH_DB_PATH) as oconn:
+            outreach_count = int(
+                oconn.execute(
+                    "SELECT COUNT(*) AS c FROM outreach_queue WHERE campaign_id = ?",
+                    (cid,),
+                ).fetchone()["c"]
+                or 0
+            )
+    except Exception:
+        outreach_count = 0
+
+    audit_files = _count_campaign_folder_files(slug, "audits", ("audit_",))
+    proposal_files = _count_campaign_folder_files(slug, "proposals", ("proposal_",))
+
+    step1 = leads_count > 0
+    step2 = audit_count > 0 or audit_files > 0
+    step3 = proposal_count > 0 or proposal_files > 0
+    step4 = outreach_count > 0
+
+    return {
+        "ok": True,
+        "campaign_id": cid,
+        "name": camp.get("name"),
+        "slug": slug,
+        "step1": bool(step1),
+        "step2": bool(step2),
+        "step3": bool(step3),
+        "step4": bool(step4),
+        "leads_count": leads_count,
+        "audit_count": audit_count + audit_files,
+        "proposal_count": proposal_count + proposal_files,
+        "outreach_count": outreach_count,
+    }
+
+
 def find_domain_campaign(domain: str) -> Optional[dict]:
     """Return existing lead+campaign info if domain already in CRM."""
     ensure_schema()
@@ -394,6 +514,9 @@ def main() -> None:
     p_arch = sub.add_parser("archive", help="Archive a campaign")
     p_arch.add_argument("--id", type=int, required=True)
 
+    p_prog = sub.add_parser("progress", help="Campaign step progress for unlocks")
+    p_prog.add_argument("--id", type=int, required=True)
+
     args = parser.parse_args()
     ensure_schema()
 
@@ -428,6 +551,17 @@ def main() -> None:
             _emit_result({"ok": ok, "action": "archive", "id": args.id})
             if not ok:
                 sys.exit(1)
+        elif args.cmd == "progress":
+            prog = get_campaign_progress(args.id)
+            if not prog.get("ok"):
+                _emit_result({"ok": False, "action": "progress", **prog})
+                sys.exit(1)
+            log(
+                f"[INFO] Campaign #{prog['campaign_id']} progress — "
+                f"s1={prog['step1']} s2={prog['step2']} "
+                f"s3={prog['step3']} s4={prog['step4']}"
+            )
+            _emit_result({"ok": True, "action": "progress", **prog})
     except Exception as e:
         log(f"[ERROR] {e}")
         log(traceback.format_exc())

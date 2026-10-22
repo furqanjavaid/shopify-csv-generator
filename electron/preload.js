@@ -43,6 +43,13 @@ const campaignBridge = {
       "campaign:archive",
       typeof id === "object" ? id : { id }
     ),
+  getProgress: (campaignId) =>
+    ipcRenderer.invoke(
+      "campaign:getProgress",
+      typeof campaignId === "object"
+        ? campaignId || {}
+        : { campaignId }
+    ),
 };
 
 const retentionBridge = {
@@ -214,6 +221,7 @@ contextBridge.exposeInMainWorld("sentivo", {
   campaignList: (payload) => campaignBridge.list(payload),
   campaignGet: (id) => campaignBridge.get(id),
   campaignArchive: (id) => campaignBridge.archive(id),
+  getCampaignProgress: (campaignId) => campaignBridge.getProgress(campaignId),
   onCampaignLog: (cb) => subscribe("campaign-log", cb),
   onCampaignResult: (cb) => subscribe("campaign-result", cb),
   retention: retentionBridge,
