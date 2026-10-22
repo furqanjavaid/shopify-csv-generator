@@ -657,30 +657,6 @@ def check_due_and_log() -> dict:
     return {"ok": True, "due_count": len(due), "due": due}
 
 
-def start_scheduler() -> None:
-    """APScheduler — daily due-client check at startup + every 24h."""
-    if not init_db():
-        log("[ERROR] Cannot start scheduler — DB unavailable")
-        sys.exit(1)
-    try:
-        from apscheduler.schedulers.blocking import BlockingScheduler
-    except ImportError:
-        log("[ERROR] apscheduler not installed. Run: pip install apscheduler")
-        sys.exit(1)
-
-    log("[INFO] Retention scheduler starting — daily due-client check")
-    import_won_clients()
-    check_due_and_log()
-
-    scheduler = BlockingScheduler()
-    scheduler.add_job(import_won_clients, "interval", hours=24, id="retention_sync")
-    scheduler.add_job(check_due_and_log, "interval", hours=24, id="retention_due")
-    try:
-        scheduler.start()
-    except (KeyboardInterrupt, SystemExit):
-        log("[INFO] Retention scheduler stopped")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sentivo Retention Monitor")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -688,7 +664,6 @@ def main() -> None:
     sub.add_parser("sync", help="Import won clients from CRM")
     sub.add_parser("due", help="List clients due for contact")
     sub.add_parser("stats", help="Print retention stats")
-    sub.add_parser("start", help="Start daily due-check scheduler")
 
     p_list = sub.add_parser("list", help="List retention clients")
     p_list.add_argument("--status", default="")
@@ -723,8 +698,6 @@ def main() -> None:
         if args.cmd == "sync":
             result = import_won_clients()
             _emit_result({"ok": result.get("ok", True), "action": "sync", **result})
-        elif args.cmd == "start":
-            start_scheduler()
         elif args.cmd == "list":
             status = getattr(args, "status", "") or None
             clients = get_all_clients(filter_status=status or None)

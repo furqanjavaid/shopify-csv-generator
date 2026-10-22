@@ -428,26 +428,6 @@ def resume_lead(lead_id: int) -> bool:
     return ok
 
 
-def start_scheduler():
-    """APScheduler background job — process_queue every 60 minutes."""
-    init_db()
-    try:
-        from apscheduler.schedulers.blocking import BlockingScheduler
-    except ImportError:
-        log("[ERROR] apscheduler not installed. Run: pip install apscheduler")
-        sys.exit(1)
-
-    log("[INFO] Outreach scheduler starting — checking queue every 60 minutes")
-    process_queue()
-
-    scheduler = BlockingScheduler()
-    scheduler.add_job(process_queue, "interval", minutes=60, id="outreach_process")
-    try:
-        scheduler.start()
-    except (KeyboardInterrupt, SystemExit):
-        log("[INFO] Outreach scheduler stopped")
-
-
 def test_smtp():
     """Verify SMTP login (no send unless TEST_TO is set)."""
     if not ZOHO_APP_PASSWORD or ZOHO_APP_PASSWORD == "YOUR_APP_PASSWORD_HERE":
@@ -478,7 +458,6 @@ def main() -> None:
     p_add.add_argument("--issues", default="", help="Comma-separated issue titles")
     p_add.add_argument("--region", default="")
 
-    sub.add_parser("start", help="Start background scheduler")
     sub.add_parser("status", help="Print queue status")
     sub.add_parser("process", help="Process due emails once")
     sub.add_parser("test-smtp", help="Test Zoho SMTP login")
@@ -501,8 +480,6 @@ def main() -> None:
             # Send Email 1 immediately if due (day 0)
             process_queue()
             _emit_result({"ok": True, "action": "add", "id": lead_id})
-        elif args.cmd == "start":
-            start_scheduler()
         elif args.cmd == "status":
             status = get_queue_status()
             # Human table

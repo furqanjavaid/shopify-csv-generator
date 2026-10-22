@@ -701,6 +701,30 @@
   @media (max-width: 900px) {
     .le-in-test-grid { grid-template-columns: 1fr; }
   }
+
+  .le-table-loading {
+    position: relative;
+    min-height: 80px;
+  }
+
+  .le-table-loading::after {
+    content: "Loading…";
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.72);
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 700;
+    z-index: 5;
+    pointer-events: none;
+  }
+
+  .le-table-loading .le-table {
+    opacity: 0.45;
+  }
 </style>
 
 <header>

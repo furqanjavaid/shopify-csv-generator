@@ -5215,22 +5215,74 @@
         });
       }
 
+      function setLeTableLoading(wrapId, loading) {
+        const wrap = document.getElementById(wrapId);
+        if (!wrap) return;
+        wrap.classList.toggle("le-table-loading", !!loading);
+      }
+
       async function refreshCrm(doSync) {
         const crm = crmApi();
         if (!crm) return;
+        setLeTableLoading("le-crm-table", true);
+        const wrap = document.querySelector("#le-crm-table")?.closest(".le-table-wrap");
+        if (wrap) wrap.classList.toggle("le-table-loading", true);
         try {
-          if (doSync && crm.sync) await crm.sync();
+          if (doSync && crm.sync) {
+            try {
+              await crm.sync();
+            } catch (syncErr) {
+              console.warn("CRM sync failed", syncErr);
+            }
+          }
           const filters = {
             status: (document.getElementById("le-crm-filter-status") || {}).value || "",
             region: (document.getElementById("le-crm-filter-region") || {}).value || "",
             search: (document.getElementById("le-crm-search") || {}).value || "",
           };
-          const result = await crm.getLeads(filters);
-          renderCrmTable((result && result.leads) || []);
-          await renderCrmStats();
-          await renderCrmRemindersBanner();
+          const [leadsResult, statsResult, remindersResult] = await Promise.all([
+            crm.getLeads(filters).catch((e) => {
+              console.error(e);
+              return { leads: [] };
+            }),
+            crm.getStats ? crm.getStats().catch(() => ({ stats: {} })) : Promise.resolve({ stats: {} }),
+            crm.getReminders
+              ? crm.getReminders().catch(() => ({ reminders: [] }))
+              : Promise.resolve({ reminders: [] }),
+          ]);
+          renderCrmTable((leadsResult && leadsResult.leads) || []);
+          const stats = (statsResult && statsResult.stats) || {};
+          document.getElementById("le-crm-stat-total").textContent = String(
+            stats.total_leads != null ? stats.total_leads : 0
+          );
+          document.getElementById("le-crm-stat-outreach").textContent = String(
+            stats.outreach_active != null ? stats.outreach_active : 0
+          );
+          document.getElementById("le-crm-stat-replies").textContent = String(
+            stats.replies_received != null ? stats.replies_received : 0
+          );
+          document.getElementById("le-crm-stat-won").textContent = String(
+            stats.won_this_month != null ? stats.won_this_month : 0
+          );
+          document.getElementById("le-crm-stat-conv").textContent =
+            (stats.conversion_rate != null ? stats.conversion_rate : 0) + "%";
+          const due = (remindersResult && remindersResult.reminders) || [];
+          const banner = document.getElementById("le-crm-reminders-banner");
+          const text = document.getElementById("le-crm-reminders-text");
+          if (banner && text) {
+            if (!due.length) banner.classList.remove("visible");
+            else {
+              text.textContent =
+                due.length === 1
+                  ? "1 reminder due today"
+                  : `${due.length} reminders due`;
+              banner.classList.add("visible");
+            }
+          }
         } catch (err) {
           console.error("CRM refresh failed", err);
+        } finally {
+          if (wrap) wrap.classList.toggle("le-table-loading", false);
         }
       }
 
@@ -5251,7 +5303,13 @@
           alert("CRM bridge unavailable. Restart the app.");
           return;
         }
-        const result = await crm.getDetail(leadId);
+        let result;
+        try {
+          result = await crm.getDetail(leadId);
+        } catch (err) {
+          alert(err && err.message ? err.message : "Failed to load lead");
+          return;
+        }
         const lead = result && result.lead;
         if (!lead) {
           alert("Lead not found.");
@@ -5612,16 +5670,62 @@
       async function refreshRetention(doSync) {
         const ret = retentionApi();
         if (!ret) return;
+        const wrap = document.querySelector("#le-ret-table")?.closest(".le-table-wrap");
+        if (wrap) wrap.classList.add("le-table-loading");
         try {
-          if (doSync && ret.sync) await ret.sync();
+          if (doSync && ret.sync) {
+            try {
+              await ret.sync();
+            } catch (syncErr) {
+              console.warn("Retention sync failed", syncErr);
+            }
+          }
           const status =
             (document.getElementById("le-ret-filter-status") || {}).value || "";
-          const result = await ret.getAll(status ? { status } : {});
-          renderRetTable((result && result.clients) || []);
-          await renderRetStats();
-          await renderRetDueBanner();
+          const [listResult, statsResult, dueResult] = await Promise.all([
+            ret.getAll(status ? { status } : {}).catch(() => ({ clients: [] })),
+            ret.getStats ? ret.getStats().catch(() => ({ stats: {} })) : Promise.resolve({ stats: {} }),
+            ret.getDue ? ret.getDue().catch(() => ({ clients: [] })) : Promise.resolve({ clients: [] }),
+          ]);
+          renderRetTable((listResult && listResult.clients) || []);
+          const stats = (statsResult && statsResult.stats) || {};
+          document.getElementById("le-ret-stat-total").textContent = String(
+            stats.total_clients != null ? stats.total_clients : 0
+          );
+          document.getElementById("le-ret-stat-due").textContent = String(
+            stats.due_for_contact != null ? stats.due_for_contact : 0
+          );
+          document.getElementById("le-ret-stat-contacted").textContent = String(
+            stats.contacted_this_month != null ? stats.contacted_this_month : 0
+          );
+          document.getElementById("le-ret-stat-churned").textContent = String(
+            stats.churned_count != null ? stats.churned_count : 0
+          );
+          const nextBtn = document.getElementById("le-retention-next");
+          if (nextBtn) nextBtn.disabled = !(stats.total_clients > 0);
+          const due = (dueResult && dueResult.clients) || [];
+          const banner = document.getElementById("le-ret-due-banner");
+          const text = document.getElementById("le-ret-due-text");
+          if (banner && text) {
+            if (!due.length) banner.classList.remove("visible");
+            else {
+              const names = due
+                .slice(0, 3)
+                .map((c) => c.brand_name || "#" + c.id)
+                .join(", ");
+              text.textContent =
+                due.length === 1
+                  ? `1 client due for contact: ${names}`
+                  : `${due.length} clients due for contact: ${names}${
+                      due.length > 3 ? "…" : ""
+                    }`;
+              banner.classList.add("visible");
+            }
+          }
         } catch (err) {
           console.error("Retention refresh failed", err);
+        } finally {
+          if (wrap) wrap.classList.remove("le-table-loading");
         }
       }
 
@@ -5917,21 +6021,41 @@
       async function refreshInbound() {
         const ib = inboundApi();
         if (!ib) return;
+        const wrap = document.querySelector("#le-in-table")?.closest(".le-table-wrap");
+        if (wrap) wrap.classList.add("le-table-loading");
         try {
-          if (ib.checkStatus) {
-            const health = await ib.checkStatus();
-            setInboundWebhookUi(health);
-          }
           const status =
             (document.getElementById("le-in-filter-status") || {}).value || "";
-          const result = await ib.getAll(status ? { status } : {});
-          renderInboundTable((result && result.leads) || []);
-          await renderInboundStats();
+          const [health, listResult, statsResult] = await Promise.all([
+            ib.checkStatus ? ib.checkStatus().catch(() => ({ running: false })) : Promise.resolve({ running: false }),
+            ib.getAll(status ? { status } : {}).catch(() => ({ leads: [] })),
+            ib.getStats ? ib.getStats().catch(() => ({ stats: {} })) : Promise.resolve({ stats: {} }),
+          ]);
+          setInboundWebhookUi(health || { running: false });
+          renderInboundTable((listResult && listResult.leads) || []);
+          const stats = (statsResult && statsResult.stats) || {};
+          document.getElementById("le-in-stat-total").textContent = String(
+            stats.total_received != null ? stats.total_received : 0
+          );
+          document.getElementById("le-in-stat-processing").textContent = String(
+            stats.processing != null ? stats.processing : 0
+          );
+          document.getElementById("le-in-stat-completed").textContent = String(
+            stats.completed != null ? stats.completed : 0
+          );
+          document.getElementById("le-in-stat-failed").textContent = String(
+            stats.failed != null ? stats.failed : 0
+          );
+          document.getElementById("le-in-stat-converted").textContent = String(
+            stats.converted != null ? stats.converted : 0
+          );
         } catch (err) {
           console.error("Inbound refresh failed", err);
           appendInboundLog(
             `[ERROR] ${err && err.message ? err.message : err}`
           );
+        } finally {
+          if (wrap) wrap.classList.remove("le-table-loading");
         }
       }
 

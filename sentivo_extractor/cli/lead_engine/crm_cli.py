@@ -762,31 +762,11 @@ def get_stats() -> dict:
     }
 
 
-def start_scheduler() -> None:
-    """APScheduler — sync_from_pipeline every 30 minutes."""
-    init_db()
-    try:
-        from apscheduler.schedulers.blocking import BlockingScheduler
-    except ImportError:
-        log("[ERROR] apscheduler not installed. Run: pip install apscheduler")
-        sys.exit(1)
-
-    log("[INFO] CRM sync scheduler starting — every 30 minutes")
-    sync_from_pipeline()
-    scheduler = BlockingScheduler()
-    scheduler.add_job(sync_from_pipeline, "interval", minutes=30, id="crm_sync")
-    try:
-        scheduler.start()
-    except (KeyboardInterrupt, SystemExit):
-        log("[INFO] CRM sync scheduler stopped")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sentivo CRM")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("sync", help="Sync from outreach + proposal PDFs")
-    sub.add_parser("start", help="Start background sync scheduler (30 min)")
     sub.add_parser("stats", help="Print CRM stats")
     sub.add_parser("reminders", help="List due reminders")
 
@@ -825,8 +805,6 @@ def main() -> None:
         if args.cmd == "sync":
             result = sync_from_pipeline()
             _emit_result({"ok": result.get("ok", True), "action": "sync", **result})
-        elif args.cmd == "start":
-            start_scheduler()
         elif args.cmd == "list":
             leads = get_all_leads(
                 filter_status=args.status or None,

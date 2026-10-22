@@ -86,17 +86,15 @@ const jobs = {
   "lead-auditor": { proc: null, stopped: false, meta: {}, looping: false },
   "proposal-generator": { proc: null, stopped: false, meta: {}, looping: false },
   outreach: { proc: null, stopped: false, meta: {} },
-  crm: { proc: null, stopped: false, meta: {}, syncTimer: null },
-  retention: { proc: null, stopped: false, meta: {}, dueTimer: null },
-  inbound: {
-    proc: null,
-    stopped: false,
-    meta: {},
-    healthTimer: null,
-    dataPollTimer: null,
-  },
+  crm: { proc: null, stopped: false, meta: {} },
+  retention: { proc: null, stopped: false, meta: {} },
+  inbound: { proc: null, stopped: false, meta: {}, healthTimer: null },
+  scheduler: { proc: null, stopped: false, meta: {} },
   documents: { proc: null, stopped: false, meta: {} },
 };
+
+/** Max wait for short IPC Python CLIs (list/stats/sync). Long pipelines run in dedicated jobs. */
+const PYTHON_IPC_TIMEOUT_MS = 30000;
 
 function resolveAppIcon() {
   const png = path.join(PROJECT_ROOT, "assets", "sentivo icon.png");
@@ -162,8 +160,59 @@ function killJob(jobName) {
 
 function killAllJobs() {
   for (const name of Object.keys(jobs)) {
+    const job = jobs[name];
+    if (job && job.healthTimer) {
+      clearInterval(job.healthTimer);
+      job.healthTimer = null;
+    }
     killJob(name);
   }
+}
+
+function killProcessTree(proc) {
+  if (!proc || proc.killed) return;
+  try {
+    if (process.platform === "win32" && proc.pid) {
+      spawn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+    } else {
+      proc.kill("SIGTERM");
+    }
+  } catch (_err) {
+    try {
+      proc.kill("SIGKILL");
+    } catch (_e) {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * Attach a hard timeout to a one-shot Python IPC spawn.
+ * On timeout: kill the process tree and reject.
+ */
+function settleWithTimeout(proc, timeoutMs, label, onSettle) {
+  let settled = false;
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    killProcessTree(proc);
+    onSettle(
+      new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`)
+    );
+  }, timeoutMs);
+
+  return {
+    finish(err, value) {
+      if (settled) return false;
+      settled = true;
+      clearTimeout(timer);
+      onSettle(err, value);
+      return true;
+    },
+  };
 }
 
 function spawnPythonJob({
@@ -1726,6 +1775,18 @@ function registerIpc() {
       });
 
       let resultPayload = null;
+      const gate = settleWithTimeout(
+        proc,
+        PYTHON_IPC_TIMEOUT_MS,
+        "Outreach",
+        (err, value) => {
+          if (err) {
+            sendToRenderer("outreach-log", `[ERROR] ${err.message}`);
+            reject(err);
+          } else resolve(value);
+        }
+      );
+
       const emitLines = (stream) => {
         const rl = readline.createInterface({
           input: stream,
@@ -1755,15 +1816,15 @@ function registerIpc() {
           "outreach-log",
           `[ERROR] Failed to start Python: ${err.message}`
         );
-        reject(err);
+        gate.finish(err);
       });
 
       proc.on("close", (code) => {
         if (code && code !== 0 && !resultPayload) {
-          reject(new Error(`Outreach process exited with code ${code}`));
+          gate.finish(new Error(`Outreach process exited with code ${code}`));
           return;
         }
-        resolve(resultPayload || { ok: true, code });
+        gate.finish(null, resultPayload || { ok: true, code });
       });
     });
   }
@@ -1811,77 +1872,15 @@ function registerIpc() {
   });
 
   ipcMain.handle("outreach:start-scheduler", async () => {
-    const scriptPath = outreachScriptPath();
-    if (!fs.existsSync(scriptPath)) {
-      throw new Error(`outreach_cli.py not found: ${scriptPath}`);
-    }
-    ensurePython();
-    const job = jobs.outreach;
-    if (!job) throw new Error("Unknown job: outreach");
-    if (job.proc) throw new Error("Outreach scheduler is already running.");
-
-    const env = { ...process.env };
-    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
-    env.PYTHONUTF8 = "1";
-
-    job.stopped = false;
-    job.meta = {};
-
-    sendToRenderer(
-      "outreach-log",
-      `[INFO] Starting outreach scheduler: ${PYTHON_EXE} ${scriptPath} start`
-    );
-
-    const proc = spawn(PYTHON_EXE, [scriptPath, "start"], {
-      cwd: PROJECT_ROOT,
-      env,
-      windowsHide: true,
-    });
-    job.proc = proc;
-
-    const emitLines = (stream) => {
-      const rl = readline.createInterface({
-        input: stream,
-        crlfDelay: Infinity,
-      });
-      rl.on("line", (line) => {
-        sendToRenderer("outreach-log", String(line));
-      });
-    };
-    if (proc.stdout) emitLines(proc.stdout);
-    if (proc.stderr) emitLines(proc.stderr);
-
-    proc.on("error", (err) => {
-      sendToRenderer(
-        "outreach-log",
-        `[ERROR] Scheduler failed to start: ${err.message}`
-      );
-      job.proc = null;
-      sendToRenderer("outreach-scheduler-done", {
-        code: -1,
-        stopped: false,
-        error: err.message,
-      });
-    });
-
-    proc.on("close", (code) => {
-      const wasStopped = job.stopped;
-      job.proc = null;
-      job.stopped = false;
-      sendToRenderer("outreach-scheduler-done", {
-        code: code == null ? -1 : code,
-        stopped: wasStopped,
-      });
-    });
-
-    sendToRenderer("outreach-scheduler-started", { ok: true, pid: proc.pid });
-    return { ok: true, pid: proc.pid };
+    // Deprecated per-module scheduler — use master scheduler
+    const result = startMasterScheduler();
+    sendToRenderer("outreach-scheduler-started", result);
+    return result;
   });
 
   ipcMain.on("outreach:stop-scheduler", () => {
-    const job = jobs.outreach;
-    if (job) job.stopped = true;
-    killJob("outreach");
+    killJob("scheduler");
+    sendToRenderer("outreach-scheduler-done", { stopped: true });
   });
 
   // ── Lead Engine: CRM
@@ -1919,6 +1918,18 @@ function registerIpc() {
       });
 
       let resultPayload = null;
+      const gate = settleWithTimeout(
+        proc,
+        PYTHON_IPC_TIMEOUT_MS,
+        "CRM",
+        (err, value) => {
+          if (err) {
+            sendToRenderer("crm-log", `[ERROR] ${err.message}`);
+            reject(err);
+          } else resolve(value);
+        }
+      );
+
       const emitLines = (stream) => {
         const rl = readline.createInterface({
           input: stream,
@@ -1943,37 +1954,20 @@ function registerIpc() {
 
       proc.on("error", (err) => {
         sendToRenderer("crm-log", `[ERROR] Failed to start Python: ${err.message}`);
-        reject(err);
+        gate.finish(err);
       });
 
       proc.on("close", (code) => {
         if (code && code !== 0 && !resultPayload) {
-          reject(new Error(`CRM process exited with code ${code}`));
+          gate.finish(new Error(`CRM process exited with code ${code}`));
           return;
         }
-        resolve(resultPayload || { ok: true, code });
+        gate.finish(null, resultPayload || { ok: true, code });
       });
     });
   }
 
-  function ensureCrmSyncInterval() {
-    const job = jobs.crm;
-    if (!job || job.syncTimer) return;
-    job.syncTimer = setInterval(() => {
-      spawnCrmArgs(["sync"]).catch((err) => {
-        sendToRenderer(
-          "crm-log",
-          `[WARNING] Scheduled CRM sync failed: ${err && err.message ? err.message : err}`
-        );
-      });
-    }, 30 * 60 * 1000);
-  }
-
-  ipcMain.handle("crm:sync", async () => {
-    const result = await spawnCrmArgs(["sync"]);
-    ensureCrmSyncInterval();
-    return result;
-  });
+  ipcMain.handle("crm:sync", async () => spawnCrmArgs(["sync"]));
 
   ipcMain.handle("crm:getLeads", async (_event, filters = {}) => {
     const args = ["list"];
@@ -2040,63 +2034,10 @@ function registerIpc() {
 
   ipcMain.handle("crm:getStats", async () => spawnCrmArgs(["stats"]));
 
-  ipcMain.handle("crm:start-scheduler", async () => {
-    const scriptPath = crmScriptPath();
-    if (!fs.existsSync(scriptPath)) {
-      throw new Error(`crm_cli.py not found: ${scriptPath}`);
-    }
-    ensurePython();
-    const job = jobs.crm;
-    if (!job) throw new Error("Unknown job: crm");
-    if (job.proc) throw new Error("CRM scheduler is already running.");
-
-    const env = { ...process.env };
-    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
-    env.PYTHONUTF8 = "1";
-
-    job.stopped = false;
-    const proc = spawn(PYTHON_EXE, [scriptPath, "start"], {
-      cwd: PROJECT_ROOT,
-      env,
-      windowsHide: true,
-    });
-    job.proc = proc;
-
-    const emitLines = (stream) => {
-      const rl = readline.createInterface({
-        input: stream,
-        crlfDelay: Infinity,
-      });
-      rl.on("line", (line) => sendToRenderer("crm-log", String(line)));
-    };
-    if (proc.stdout) emitLines(proc.stdout);
-    if (proc.stderr) emitLines(proc.stderr);
-
-    proc.on("error", (err) => {
-      job.proc = null;
-      sendToRenderer("crm-log", `[ERROR] CRM scheduler failed: ${err.message}`);
-      sendToRenderer("crm-scheduler-done", { code: -1, error: err.message });
-    });
-
-    proc.on("close", (code) => {
-      const wasStopped = job.stopped;
-      job.proc = null;
-      job.stopped = false;
-      sendToRenderer("crm-scheduler-done", {
-        code: code == null ? -1 : code,
-        stopped: wasStopped,
-      });
-    });
-
-    ensureCrmSyncInterval();
-    sendToRenderer("crm-scheduler-started", { ok: true, pid: proc.pid });
-    return { ok: true, pid: proc.pid };
-  });
+  ipcMain.handle("crm:start-scheduler", async () => startMasterScheduler());
 
   ipcMain.on("crm:stop-scheduler", () => {
-    const job = jobs.crm;
-    if (job) job.stopped = true;
-    killJob("crm");
+    killJob("scheduler");
   });
 
   // ── Lead Engine: Retention Monitor
@@ -2134,6 +2075,18 @@ function registerIpc() {
       });
 
       let resultPayload = null;
+      const gate = settleWithTimeout(
+        proc,
+        PYTHON_IPC_TIMEOUT_MS,
+        "Retention",
+        (err, value) => {
+          if (err) {
+            sendToRenderer("retention-log", `[ERROR] ${err.message}`);
+            reject(err);
+          } else resolve(value);
+        }
+      );
+
       const emitLines = (stream) => {
         const rl = readline.createInterface({
           input: stream,
@@ -2163,40 +2116,20 @@ function registerIpc() {
           "retention-log",
           `[ERROR] Failed to start Python: ${err.message}`
         );
-        reject(err);
+        gate.finish(err);
       });
 
       proc.on("close", (code) => {
         if (code && code !== 0 && !resultPayload) {
-          reject(new Error(`Retention process exited with code ${code}`));
+          gate.finish(new Error(`Retention process exited with code ${code}`));
           return;
         }
-        resolve(resultPayload || { ok: true, code });
+        gate.finish(null, resultPayload || { ok: true, code });
       });
     });
   }
 
-  function ensureRetentionDueInterval() {
-    const job = jobs.retention;
-    if (!job || job.dueTimer) return;
-    // Daily check while app is running
-    job.dueTimer = setInterval(() => {
-      spawnRetentionArgs(["due"]).catch((err) => {
-        sendToRenderer(
-          "retention-log",
-          `[WARNING] Daily retention check failed: ${
-            err && err.message ? err.message : err
-          }`
-        );
-      });
-    }, 24 * 60 * 60 * 1000);
-  }
-
-  ipcMain.handle("retention:sync", async () => {
-    const result = await spawnRetentionArgs(["sync"]);
-    ensureRetentionDueInterval();
-    return result;
-  });
+  ipcMain.handle("retention:sync", async () => spawnRetentionArgs(["sync"]));
 
   ipcMain.handle("retention:getAll", async (_event, filters = {}) => {
     const args = ["list"];
@@ -2267,65 +2200,7 @@ function registerIpc() {
     return spawnRetentionArgs(["work", "--id", String(id), "--text", text]);
   });
 
-  ipcMain.handle("retention:start-scheduler", async () => {
-    const scriptPath = retentionScriptPath();
-    if (!fs.existsSync(scriptPath)) {
-      throw new Error(`retention_cli.py not found: ${scriptPath}`);
-    }
-    ensurePython();
-    const job = jobs.retention;
-    if (!job) throw new Error("Unknown job: retention");
-    if (job.proc) throw new Error("Retention scheduler is already running.");
-
-    const env = { ...process.env };
-    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
-    env.PYTHONUTF8 = "1";
-    job.stopped = false;
-
-    const proc = spawn(PYTHON_EXE, [scriptPath, "start"], {
-      cwd: PROJECT_ROOT,
-      env,
-      windowsHide: true,
-    });
-    job.proc = proc;
-
-    const emitLines = (stream) => {
-      const rl = readline.createInterface({
-        input: stream,
-        crlfDelay: Infinity,
-      });
-      rl.on("line", (line) => sendToRenderer("retention-log", String(line)));
-    };
-    if (proc.stdout) emitLines(proc.stdout);
-    if (proc.stderr) emitLines(proc.stderr);
-
-    proc.on("error", (err) => {
-      job.proc = null;
-      sendToRenderer(
-        "retention-log",
-        `[ERROR] Retention scheduler failed: ${err.message}`
-      );
-    });
-    proc.on("close", () => {
-      job.proc = null;
-      job.stopped = false;
-    });
-
-    ensureRetentionDueInterval();
-    // Run due check once at startup
-    spawnRetentionArgs(["due"]).catch(() => {});
-    return { ok: true, pid: proc.pid };
-  });
-
-  // Kick off daily due-check interval when main process is ready enough
-  try {
-    ensureRetentionDueInterval();
-    setTimeout(() => {
-      spawnRetentionArgs(["due"]).catch(() => {});
-    }, 8000);
-  } catch (_err) {
-    /* ignore */
-  }
+  ipcMain.handle("retention:start-scheduler", async () => startMasterScheduler());
 
   // ── Lead Engine: Inbound Trap
   function inboundScriptPath() {
@@ -2383,6 +2258,18 @@ function registerIpc() {
       });
 
       let resultPayload = null;
+      const gate = settleWithTimeout(
+        proc,
+        PYTHON_IPC_TIMEOUT_MS,
+        "Inbound",
+        (err, value) => {
+          if (err) {
+            sendToRenderer("inbound-log", `[ERROR] ${err.message}`);
+            reject(err);
+          } else resolve(value);
+        }
+      );
+
       const emitLines = (stream) => {
         const rl = readline.createInterface({
           input: stream,
@@ -2414,15 +2301,15 @@ function registerIpc() {
           "inbound-log",
           `[ERROR] Failed to start Python: ${err.message}`
         );
-        reject(err);
+        gate.finish(err);
       });
 
       proc.on("close", (code) => {
         if (code && code !== 0 && !resultPayload) {
-          reject(new Error(`Inbound process exited with code ${code}`));
+          gate.finish(new Error(`Inbound process exited with code ${code}`));
           return;
         }
-        resolve(resultPayload || { ok: true, code });
+        gate.finish(null, resultPayload || { ok: true, code });
       });
     });
   }
@@ -2475,17 +2362,6 @@ function registerIpc() {
         job.proc = null;
       }
     }, 30000);
-  }
-
-  function ensureInboundDataPoll() {
-    const job = jobs.inbound;
-    if (!job || job.dataPollTimer) return;
-    // Quiet list/stats refresh — minimum 5 minutes
-    const FIVE_MIN = 5 * 60 * 1000;
-    job.dataPollTimer = setInterval(() => {
-      spawnInboundArgs(["stats"], { quiet: true }).catch(() => {});
-      spawnInboundArgs(["list"], { quiet: true }).catch(() => {});
-    }, FIVE_MIN);
   }
 
   ipcMain.handle("inbound:start", async () => {
@@ -2583,14 +2459,12 @@ function registerIpc() {
   ipcMain.handle("inbound:getAll", async (_event, filters = {}) => {
     const args = ["list"];
     if (filters.status) args.push("--status", String(filters.status));
-    ensureInboundDataPoll();
     return spawnInboundArgs(args, { quiet: true });
   });
 
-  ipcMain.handle("inbound:getStats", async () => {
-    ensureInboundDataPoll();
-    return spawnInboundArgs(["stats"], { quiet: true });
-  });
+  ipcMain.handle("inbound:getStats", async () =>
+    spawnInboundArgs(["stats"], { quiet: true })
+  );
 
   ipcMain.handle("inbound:retry", async (_event, payload = {}) => {
     const id = Number(payload.id || payload);
@@ -2610,9 +2484,136 @@ function registerIpc() {
     const brand = String(payload.brand || payload.brand_name || "").trim();
     if (!url) throw new Error("Store URL is required.");
     const args = ["test", "--url", url, "--email", email, "--brand", brand];
-    ensureInboundDataPoll();
     return spawnInboundArgs(args);
   });
+
+  // ── Master scheduler + auto-start services
+  function masterSchedulerPath() {
+    return path.join(PROJECT_ROOT, "sentivo_extractor", "cli", "scheduler.py");
+  }
+
+  function startMasterScheduler() {
+    ensurePython();
+    const scriptPath = masterSchedulerPath();
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`scheduler.py not found: ${scriptPath}`);
+    }
+    const job = jobs.scheduler;
+    if (job.proc) {
+      return { ok: true, alreadyRunning: true, pid: job.proc.pid };
+    }
+
+    const env = { ...process.env };
+    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+    env.PYTHONUTF8 = "1";
+    job.stopped = false;
+
+    console.log(`[INFO] Starting master scheduler: ${PYTHON_EXE} ${scriptPath} start`);
+    const proc = spawn(PYTHON_EXE, [scriptPath, "start"], {
+      cwd: PROJECT_ROOT,
+      env,
+      windowsHide: true,
+    });
+    job.proc = proc;
+
+    const emitLines = (stream) => {
+      const rl = readline.createInterface({
+        input: stream,
+        crlfDelay: Infinity,
+      });
+      rl.on("line", (line) => {
+        const text = String(line);
+        console.log(text);
+        sendToRenderer("scheduler-log", text);
+      });
+    };
+    if (proc.stdout) emitLines(proc.stdout);
+    if (proc.stderr) emitLines(proc.stderr);
+
+    proc.on("error", (err) => {
+      job.proc = null;
+      console.error("[ERROR] Master scheduler failed:", err.message);
+      sendToRenderer("scheduler-log", `[ERROR] ${err.message}`);
+    });
+    proc.on("close", (code) => {
+      job.proc = null;
+      job.stopped = false;
+      console.log(`[INFO] Master scheduler exited (code ${code})`);
+      sendToRenderer("scheduler-log", `[INFO] Master scheduler exited (code ${code})`);
+    });
+
+    return { ok: true, pid: proc.pid };
+  }
+
+  async function startInboundWebhookOnLaunch() {
+    try {
+      const health = await checkInboundHealth();
+      if (health.running) {
+        ensureInboundHealthPoll();
+        return { ok: true, alreadyRunning: true };
+      }
+      // Reuse inbound:start logic via direct spawn (Flask only — no scheduler)
+      const scriptPath = inboundScriptPath();
+      if (!fs.existsSync(scriptPath)) return { ok: false, error: "missing inbound_cli" };
+      ensurePython();
+      const job = jobs.inbound;
+      if (job.proc) return { ok: true, alreadyRunning: true };
+
+      const env = { ...process.env };
+      env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+      env.PYTHONUTF8 = "1";
+      job.stopped = false;
+
+      const proc = spawn(PYTHON_EXE, [scriptPath, "start"], {
+        cwd: PROJECT_ROOT,
+        env,
+        windowsHide: true,
+      });
+      job.proc = proc;
+
+      const emitLines = (stream) => {
+        const rl = readline.createInterface({
+          input: stream,
+          crlfDelay: Infinity,
+        });
+        rl.on("line", (line) => sendToRenderer("inbound-log", String(line)));
+      };
+      if (proc.stdout) emitLines(proc.stdout);
+      if (proc.stderr) emitLines(proc.stderr);
+
+      proc.on("error", (err) => {
+        job.proc = null;
+        sendToRenderer("inbound-log", `[ERROR] ${err.message}`);
+      });
+      proc.on("close", (code) => {
+        job.proc = null;
+        sendToRenderer("inbound-health", {
+          ok: false,
+          running: false,
+          code,
+        });
+      });
+
+      ensureInboundHealthPoll();
+      setTimeout(async () => {
+        sendToRenderer("inbound-health", await checkInboundHealth());
+      }, 1500);
+      return { ok: true, pid: proc.pid };
+    } catch (err) {
+      console.error("[WARNING] Inbound webhook auto-start failed:", err);
+      return { ok: false, error: String(err && err.message ? err.message : err) };
+    }
+  }
+
+  // Expose for whenReady (defined inside registerIpc — store on module)
+  global.__sentivoStartLeadEngineServices = () => {
+    try {
+      startMasterScheduler();
+    } catch (err) {
+      console.error("[WARNING] Master scheduler auto-start failed:", err);
+    }
+    startInboundWebhookOnLaunch().catch(() => {});
+  };
 
   // ── Documents (letterhead / experience letter / stamp)
   function spawnDocumentsJob(scriptRelParts, config) {
@@ -2727,6 +2728,11 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   registerIpc();
   createWindow();
+
+  // Single master scheduler + Flask inbound webhook (no per-module schedulers)
+  if (typeof global.__sentivoStartLeadEngineServices === "function") {
+    global.__sentivoStartLeadEngineServices();
+  }
 
   autoUpdater.checkForUpdatesAndNotify();
 

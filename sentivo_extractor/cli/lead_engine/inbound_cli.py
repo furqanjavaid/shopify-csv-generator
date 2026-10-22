@@ -649,7 +649,8 @@ def get_inbound_stats() -> dict:
     }
 
 
-def retry_failed(lead_id: int) -> dict:
+def retry_failed(lead_id: int, *, async_mode: bool = True) -> dict:
+    """Reset status artifacts and re-run pipeline. Default: background thread (IPC-safe)."""
     init_db()
     with _conn() as conn:
         row = conn.execute(
@@ -657,15 +658,11 @@ def retry_failed(lead_id: int) -> dict:
         ).fetchone()
     if not row:
         return {"ok": False, "error": "Lead not found"}
-    # Clear failed flag and resume
-    _set_status(lead_id, "received" if row["status"] == "failed" else row["status"])
-    # Actually keep artifacts — process_lead resumes from available artifacts
     with _conn() as conn:
         conn.execute(
             "UPDATE inbound_leads SET status = 'received' WHERE id = ? AND status = 'failed'",
             (lead_id,),
         )
-        # Restore to best known step based on artifacts
         row2 = conn.execute(
             "SELECT * FROM inbound_leads WHERE id = ?", (lead_id,)
         ).fetchone()
@@ -680,6 +677,10 @@ def retry_failed(lead_id: int) -> dict:
                 (lead_id,),
             )
         conn.commit()
+    if async_mode:
+        process_lead_async(lead_id)
+        log(f"[INFO] Lead #{lead_id}: retry queued in background")
+        return {"ok": True, "id": lead_id, "queued": True, "status": "retrying"}
     return process_lead(lead_id)
 
 
