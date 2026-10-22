@@ -208,6 +208,158 @@ def match_portfolio(store_niche_hint, audit_issues, max_results=3):
     return [p for _, p in scored[:max_results]]
 
 
+def issue_to_prose(title: str, kind: str = "problem") -> str:
+    """
+    Convert raw audit issue titles into natural English for proposal body text.
+    kind='problem' → finding phrasing; kind='solution' → fix phrasing.
+    """
+    t = str(title or "").strip().lower()
+
+    problems = [
+        (
+            ("pagespeed", "performance", "speed", "low pagespeed"),
+            "page load performance is holding the store back in search and conversion",
+        ),
+        (
+            ("logo used as h1", "no h1", "multiple h1", "h1"),
+            "the heading structure needs attention for search engine visibility",
+        ),
+        (
+            ("lazy loading",),
+            "below-the-fold images are loading eagerly, adding unnecessary weight to the initial page load",
+        ),
+        (
+            ("alt text", "missing alt"),
+            "a number of product and content images are missing descriptive alt text, affecting both accessibility and image search indexing",
+        ),
+        (
+            ("open graph", "og:title", "og tags", "incomplete open graph"),
+            "social sharing metadata is incomplete, which affects how the store appears when shared on social platforms",
+        ),
+        (
+            ("broken internal", "broken link"),
+            "there are broken internal links that return 404 errors, creating dead ends for both visitors and search engine crawlers",
+        ),
+        (
+            ("no structured data", "incomplete schema", "schema markup", "structured data"),
+            "the store is missing structured data markup, which limits eligibility for rich results in Google Search",
+        ),
+        (
+            ("noindex", "robots"),
+            "the homepage is blocked from indexing, which prevents the store from appearing in search results",
+        ),
+        (
+            ("review",),
+            "the store is missing a clear reviews system, which reduces trust signals at key decision points",
+        ),
+        (
+            ("meta title", "title length"),
+            "the page title falls outside the recommended length range, which reduces visibility and click-through rates in search results",
+        ),
+        (
+            ("meta description", "description length"),
+            "the meta description is outside the recommended character range, meaning Google may truncate or devalue it in search results",
+        ),
+        (
+            ("console", "browser", "javascript"),
+            "JavaScript errors are present on page load — these can silently interfere with checkout flows and third-party app functionality",
+        ),
+        (
+            ("ssl", "certificate"),
+            "SSL certificate problems are undermining visitor trust and can block purchases in some browsers",
+        ),
+        (
+            ("viewport", "mobile"),
+            "mobile viewport configuration needs attention so the storefront renders reliably on phones",
+        ),
+        (
+            ("return policy", "refund"),
+            "the return policy is not clearly linked, which reduces purchase confidence at checkout",
+        ),
+        (
+            ("dummy", "placeholder"),
+            "placeholder or dummy copy is still visible on the storefront, which damages professionalism",
+        ),
+    ]
+
+    solutions = [
+        (
+            ("pagespeed", "performance", "speed", "low pagespeed"),
+            "optimising images, deferring non-critical scripts, and tightening Core Web Vitals",
+        ),
+        (
+            ("logo used as h1", "no h1", "multiple h1", "h1"),
+            "correcting heading hierarchy so search engines receive a clear, text-based page topic signal",
+        ),
+        (
+            ("lazy loading",),
+            "adding lazy loading to below-the-fold images so the initial page load stays light",
+        ),
+        (
+            ("alt text", "missing alt"),
+            "writing descriptive alt text for product and content images to improve accessibility and image search",
+        ),
+        (
+            ("open graph", "og:title", "og tags", "incomplete open graph"),
+            "completing Open Graph tags so shared links display a polished title, description, and image",
+        ),
+        (
+            ("broken internal", "broken link"),
+            "fixing broken internal links so visitors and crawlers no longer hit dead ends",
+        ),
+        (
+            ("no structured data", "incomplete schema", "schema markup", "structured data"),
+            "implementing Organization and product structured data to unlock rich result eligibility",
+        ),
+        (
+            ("noindex", "robots"),
+            "removing the noindex directive so search engines can index the storefront",
+        ),
+        (
+            ("review",),
+            "installing and configuring a reviews platform with automated request sequences",
+        ),
+        (
+            ("meta title", "title length"),
+            "rewriting the page title to fall within the 30 to 60 character range for optimal search display",
+        ),
+        (
+            ("meta description", "description length"),
+            "condensing the meta description to between 120 and 160 characters so it displays fully in search results",
+        ),
+        (
+            ("console", "browser", "javascript"),
+            "identifying and resolving the JavaScript errors flagged in the browser console",
+        ),
+        (
+            ("ssl", "certificate"),
+            "renewing and correctly configuring the SSL certificate for the custom domain",
+        ),
+        (
+            ("viewport", "mobile"),
+            "adding a correct mobile viewport meta tag so layouts scale properly on phones",
+        ),
+        (
+            ("return policy", "refund"),
+            "linking a clear refund and returns policy from the footer and checkout path",
+        ),
+        (
+            ("dummy", "placeholder"),
+            "replacing placeholder copy with real store content throughout the theme",
+        ),
+    ]
+
+    table = solutions if kind == "solution" else problems
+    for keys, prose in table:
+        if any(k in t for k in keys):
+            return prose
+
+    clean = t.replace("_", " ").replace("-", " ").strip() or "technical issue"
+    if kind == "solution":
+        return f"resolving the {clean} finding identified during the audit"
+    return f"a {clean} finding that is limiting store performance"
+
+
 def _issues_prose(issues, region="UK"):
     items = list(issues or [])[:5]
     if not items:
@@ -223,44 +375,18 @@ def _issues_prose(issues, region="UK"):
 
     parts = []
     for issue in items:
-        title = str(issue.get("title") or "Issue").strip().lower()
-        if "pagespeed" in title or "performance" in title or "speed" in title:
-            parts.append(
-                "page load performance is holding the store back in search "
-                "and conversion"
-            )
-        elif "review" in title:
-            parts.append(
-                "the store is missing a clear reviews system, which reduces "
-                "trust signals at key decision points"
-            )
-        elif "meta title" in title or "title length" in title:
-            parts.append(
-                "the page title falls outside the recommended length range, "
-                "which reduces visibility and click-through rates in search results"
-            )
-        elif "meta description" in title or "description length" in title:
-            parts.append(
-                "the meta description exceeds the recommended character limit, "
-                "meaning Google will truncate it in search results"
-            )
-        elif "h1" in title or "seo" in title or "meta" in title:
-            parts.append(
-                "on-page SEO fundamentals such as heading structure need attention"
-            )
-        elif "console" in title or "browser" in title or "javascript" in title:
-            parts.append(
-                "JavaScript errors are present on page load — these can silently "
-                "interfere with checkout flows and third-party app functionality"
-            )
-        elif "broken" in title:
-            parts.append(
-                "broken links were found on the store, which harm both "
-                "user experience and search engine crawlability"
-            )
-        else:
-            clean_title = title.replace("_", " ").replace("-", " ")
-            parts.append(f"there is a {clean_title} issue that needs attention")
+        title = str(issue.get("title") or "Issue").strip()
+        parts.append(issue_to_prose(title, kind="problem"))
+
+    # Deduplicate identical prose when multiple issues map to the same sentence
+    deduped = []
+    seen = set()
+    for p in parts:
+        if p in seen:
+            continue
+        seen.add(p)
+        deduped.append(p)
+    parts = deduped
 
     if len(parts) == 1:
         return parts[0][0].upper() + parts[0][1:] + "."
@@ -279,45 +405,18 @@ def _solutions_prose(issues, region="UK"):
     items = list(issues or [])[:4]
     fix_sentences = []
     for issue in items:
-        title = str(issue.get("title") or "").strip().lower()
-        if "pagespeed" in title or "performance" in title or "speed" in title:
-            fix_sentences.append(
-                "optimising images, deferring non-critical scripts, and "
-                "tightening Core Web Vitals"
-            )
-        elif "review" in title:
-            fix_sentences.append(
-                "installing and configuring a reviews platform with "
-                "automated request sequences"
-            )
-        elif "meta title" in title or "title length" in title:
-            fix_sentences.append(
-                "rewriting the page title to fall within the 30 to 60 "
-                "character range for optimal search display"
-            )
-        elif "meta description" in title or "description length" in title:
-            fix_sentences.append(
-                "condensing the meta description to between 120 and 160 "
-                "characters so it displays fully in search results"
-            )
-        elif "h1" in title or "seo" in title or "meta" in title:
-            fix_sentences.append(
-                "correcting heading hierarchy and on-page SEO structure"
-            )
-        elif "console" in title or "browser" in title or "javascript" in title:
-            fix_sentences.append(
-                "identifying and resolving the JavaScript errors flagged "
-                "in the browser console"
-            )
-        elif "broken" in title:
-            fix_sentences.append(
-                "fixing broken internal links across the store"
-            )
-        else:
-            clean_title = title.replace("_", " ").replace("-", " ")
-            fix_sentences.append(
-                f"addressing the {clean_title} issue identified during the audit"
-            )
+        title = str(issue.get("title") or "").strip()
+        fix_sentences.append(issue_to_prose(title, kind="solution"))
+
+    # Deduplicate
+    deduped = []
+    seen = set()
+    for s in fix_sentences:
+        if s in seen:
+            continue
+        seen.add(s)
+        deduped.append(s)
+    fix_sentences = deduped
 
     if not fix_sentences:
         if region == "UK":

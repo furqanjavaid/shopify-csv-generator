@@ -31,7 +31,7 @@ SMTP_PORT = 465
 SMTP_SECURITY = "SSL"
 FROM_EMAIL = "hello@sentivo.co.uk"
 FROM_NAME = "Sentivo Limited"
-ZOHO_APP_PASSWORD = "YOUR_APP_PASSWORD_HERE"
+ZOHO_APP_PASSWORD = os.environ.get("ZOHO_APP_PASSWORD", "YOUR_APP_PASSWORD_HERE")
 
 # Sequence offsets (days from enqueue date)
 SEQUENCE_DAYS = {
@@ -178,7 +178,8 @@ def send_email(to_email, subject, body, attachment_path=None):
     """Send via Zoho SMTP (SSL 465). Returns True on success."""
     if not ZOHO_APP_PASSWORD or ZOHO_APP_PASSWORD == "YOUR_APP_PASSWORD_HERE":
         raise RuntimeError(
-            "ZOHO_APP_PASSWORD is not set. Update the config at the top of outreach_cli.py."
+            "ZOHO_APP_PASSWORD is not set. Set the ZOHO_APP_PASSWORD env var "
+            "or update the config at the top of outreach_cli.py."
         )
     if not to_email or "@" not in to_email:
         raise ValueError(f"Invalid recipient email: {to_email}")

@@ -1854,6 +1854,114 @@ function registerIpc() {
 
   ipcMain.handle("outreach:process", async () => spawnOutreachArgs(["process"]));
 
+  /**
+   * Restore Lead Engine step unlocks after restart by inspecting
+   * output-folder artifacts + SQLite DBs (outreach_queue / crm).
+   */
+  ipcMain.handle("lead-engine:check-unlocks", async (_event, payload = {}) => {
+    const outputFolder = String(payload.outputFolder || "").trim();
+    const unlocks = {
+      auditor: false,
+      proposal: false,
+      outreach: false,
+      crm: false,
+      retention: true,
+      inbound: true,
+      auditCount: 0,
+      proposalCount: 0,
+      outreachCount: 0,
+      crmCount: 0,
+    };
+
+    const scanDir = (dir, depth = 0) => {
+      if (!dir || depth > 3) return;
+      let entries = [];
+      try {
+        if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
+        entries = fs.readdirSync(dir);
+      } catch (_err) {
+        return;
+      }
+      for (const name of entries) {
+        const full = path.join(dir, name);
+        let st;
+        try {
+          st = fs.statSync(full);
+        } catch (_err) {
+          continue;
+        }
+        if (st.isDirectory()) {
+          scanDir(full, depth + 1);
+          continue;
+        }
+        const lower = name.toLowerCase();
+        if (
+          (lower.startsWith("audit_") && lower.endsWith(".pdf")) ||
+          (lower.includes("audit") && lower.endsWith(".csv")) ||
+          (lower.startsWith("leads_") && lower.endsWith(".csv"))
+        ) {
+          unlocks.auditor = true;
+          if (lower.startsWith("audit_") || lower.includes("audit")) {
+            unlocks.auditCount += 1;
+          }
+        }
+        if (lower.startsWith("proposal_") && lower.endsWith(".pdf")) {
+          unlocks.proposal = true;
+          unlocks.proposalCount += 1;
+        }
+      }
+    };
+
+    if (outputFolder) scanDir(outputFolder);
+
+    // Direct SQLite counts (avoid spawning Python on every load)
+    const extractorData = path.join(PROJECT_ROOT, "sentivo_extractor", "data");
+    const countSqlite = (dbPath, sql) => {
+      try {
+        if (!fs.existsSync(dbPath)) return 0;
+        const { execFileSync } = require("child_process");
+        const script = `
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+try:
+    n = conn.execute(sys.argv[2]).fetchone()[0]
+except Exception:
+    n = 0
+print(int(n or 0))
+conn.close()
+`.trim();
+        const out = execFileSync(
+          PYTHON_EXE,
+          ["-c", script, dbPath, sql],
+          { encoding: "utf8", timeout: 8000, windowsHide: true }
+        );
+        return parseInt(String(out || "0").trim(), 10) || 0;
+      } catch (_err) {
+        return 0;
+      }
+    };
+
+    unlocks.outreachCount = countSqlite(
+      path.join(extractorData, "outreach_queue.db"),
+      "SELECT COUNT(*) FROM outreach_queue"
+    );
+    unlocks.crmCount = countSqlite(
+      path.join(extractorData, "crm.db"),
+      "SELECT COUNT(*) FROM leads"
+    );
+    if (unlocks.outreachCount > 0) unlocks.outreach = true;
+    if (unlocks.crmCount > 0) unlocks.crm = true;
+
+    // Cascade: later steps imply earlier ones were completed
+    if (unlocks.crm || unlocks.outreach) {
+      unlocks.proposal = true;
+      unlocks.auditor = true;
+    }
+    if (unlocks.proposal) unlocks.auditor = true;
+
+    return { ok: true, unlocks };
+  });
+
   ipcMain.handle("outreach:pause", async (_event, payload = {}) => {
     const id = Number(payload.id || payload);
     if (!id) throw new Error("Lead id is required.");

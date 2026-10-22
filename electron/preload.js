@@ -141,6 +141,8 @@ contextBridge.exposeInMainWorld("sentivo", {
   onProposalDone: (cb) => subscribe("proposal-done", cb),
   outreachAdd: (config) => ipcRenderer.invoke("outreach:add", config),
   outreachStatus: () => ipcRenderer.invoke("outreach:status"),
+  checkLeadEngineUnlocks: (config) =>
+    ipcRenderer.invoke("lead-engine:check-unlocks", config || {}),
   outreachProcess: () => ipcRenderer.invoke("outreach:process"),
   outreachPause: (id) => ipcRenderer.invoke("outreach:pause", { id }),
   outreachResume: (id) => ipcRenderer.invoke("outreach:resume", { id }),

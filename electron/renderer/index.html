@@ -4075,6 +4075,101 @@
         }
       }
 
+      // Persist output folder so unlock checks work after restart
+      const leOutputInput = document.getElementById("le-output-folder");
+      try {
+        const savedFolder = localStorage.getItem("le-output-folder");
+        if (savedFolder && leOutputInput && !leOutputInput.value) {
+          leOutputInput.value = savedFolder;
+        }
+      } catch (_err) {}
+      if (leOutputInput) {
+        leOutputInput.addEventListener("change", () => {
+          try {
+            localStorage.setItem("le-output-folder", leOutputInput.value.trim());
+          } catch (_err) {}
+        });
+      }
+
+      async function leRestoreUnlocksFromDb() {
+        // Steps 6 + 7 always available (sidebar already bypasses locks)
+        leUnlockStep("retention");
+        leUnlockStep("inbound");
+
+        const bridge = api();
+        if (!bridge) return;
+
+        const outputFolder = (
+          document.getElementById("le-output-folder")?.value || ""
+        ).trim();
+
+        const apply = (u) => {
+          if (!u) return;
+          if (u.auditor) {
+            leMarkDone("finder");
+            leUnlockStep("auditor");
+          }
+          if (u.proposal) {
+            leMarkDone("auditor");
+            leUnlockStep("auditor");
+            leUnlockStep("proposal");
+          }
+          if (u.outreach) {
+            leMarkDone("proposal");
+            leUnlockStep("auditor");
+            leUnlockStep("proposal");
+            leUnlockStep("outreach");
+          }
+          if (u.crm) {
+            leMarkDone("outreach");
+            leUnlockStep("auditor");
+            leUnlockStep("proposal");
+            leUnlockStep("outreach");
+            leUnlockStep("crm");
+          }
+          if (u.retention) leUnlockStep("retention");
+          if (u.inbound) leUnlockStep("inbound");
+        };
+
+        // Primary: dedicated unlock check (folder artifacts + SQLite)
+        if (typeof bridge.checkLeadEngineUnlocks === "function") {
+          try {
+            const result = await bridge.checkLeadEngineUnlocks({ outputFolder });
+            apply(result && result.unlocks);
+          } catch (_err) {}
+        }
+
+        // Fallback: existing outreach / CRM IPC status calls
+        try {
+          if (bridge.outreachStatus) {
+            const o = await bridge.outreachStatus();
+            if (((o && o.leads) || []).length > 0) {
+              apply({ auditor: true, proposal: true, outreach: true });
+            }
+          }
+        } catch (_err) {}
+        try {
+          if (bridge.crmGetStats) {
+            const c = await bridge.crmGetStats();
+            const total =
+              (c && c.stats && c.stats.total_leads) ||
+              (c && c.total_leads) ||
+              0;
+            if (Number(total) > 0) {
+              apply({
+                auditor: true,
+                proposal: true,
+                outreach: true,
+                crm: true,
+              });
+            }
+          }
+        } catch (_err) {}
+      }
+
+      // Restore unlocks as soon as Lead Engine UI wires up
+      leRestoreUnlocksFromDb();
+
       // Timer helpers
       function leStartTimer(timerRef, startedAtRef, badgeId) {
         const badge = document.getElementById(badgeId);
@@ -4099,7 +4194,13 @@
         const bridge = api();
         if (!bridge) return;
         const folder = await bridge.browseFolder();
-        if (folder) document.getElementById("le-output-folder").value = folder;
+        if (folder) {
+          document.getElementById("le-output-folder").value = folder;
+          try {
+            localStorage.setItem("le-output-folder", folder);
+          } catch (_err) {}
+          leRestoreUnlocksFromDb();
+        }
       });
 
       // Step 1: Lead Finder → Python backend
