@@ -88,7 +88,13 @@ const jobs = {
   outreach: { proc: null, stopped: false, meta: {} },
   crm: { proc: null, stopped: false, meta: {}, syncTimer: null },
   retention: { proc: null, stopped: false, meta: {}, dueTimer: null },
-  inbound: { proc: null, stopped: false, meta: {}, healthTimer: null },
+  inbound: {
+    proc: null,
+    stopped: false,
+    meta: {},
+    healthTimer: null,
+    dataPollTimer: null,
+  },
   documents: { proc: null, stopped: false, meta: {} },
 };
 
@@ -2332,7 +2338,26 @@ function registerIpc() {
     );
   }
 
-  function spawnInboundArgs(args) {
+  function spawnInboundArgs(args, options = {}) {
+    const quiet =
+      options.quiet === true ||
+      args[0] === "list" ||
+      args[0] === "stats" ||
+      args[0] === "detail";
+
+    const shouldForwardLogLine = (text) => {
+      if (!text) return false;
+      if (text.startsWith("[ERROR]")) return true;
+      if (quiet) return false;
+      // Keep meaningful pipeline events only
+      const keep =
+        /new lead|received|status\s*→|status change|audit complete|proposal complete|outreach queued|pipeline complete|failed|Simulat|Starting inbound|Webhook/i;
+      if (text.startsWith("[INFO]") || text.startsWith("[WARNING]")) {
+        return keep.test(text);
+      }
+      return true;
+    };
+
     return new Promise((resolve, reject) => {
       const scriptPath = inboundScriptPath();
       if (!fs.existsSync(scriptPath)) {
@@ -2344,10 +2369,12 @@ function registerIpc() {
       env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
       env.PYTHONUTF8 = "1";
 
-      sendToRenderer(
-        "inbound-log",
-        `[INFO] CMD: ${PYTHON_EXE} ${scriptPath} ${args.join(" ")}`
-      );
+      if (!quiet) {
+        sendToRenderer(
+          "inbound-log",
+          `[INFO] CMD: ${PYTHON_EXE} ${scriptPath} ${args.join(" ")}`
+        );
+      }
 
       const proc = spawn(PYTHON_EXE, [scriptPath, ...args], {
         cwd: PROJECT_ROOT,
@@ -2374,7 +2401,9 @@ function registerIpc() {
             }
             return;
           }
-          sendToRenderer("inbound-log", text);
+          if (shouldForwardLogLine(text)) {
+            sendToRenderer("inbound-log", text);
+          }
         });
       };
       if (proc.stdout) emitLines(proc.stdout);
@@ -2437,6 +2466,7 @@ function registerIpc() {
   function ensureInboundHealthPoll() {
     const job = jobs.inbound;
     if (!job || job.healthTimer) return;
+    // Health only — does not call list/stats (avoids log spam)
     job.healthTimer = setInterval(async () => {
       const health = await checkInboundHealth();
       sendToRenderer("inbound-health", health);
@@ -2445,6 +2475,17 @@ function registerIpc() {
         job.proc = null;
       }
     }, 30000);
+  }
+
+  function ensureInboundDataPoll() {
+    const job = jobs.inbound;
+    if (!job || job.dataPollTimer) return;
+    // Quiet list/stats refresh — minimum 5 minutes
+    const FIVE_MIN = 5 * 60 * 1000;
+    job.dataPollTimer = setInterval(() => {
+      spawnInboundArgs(["stats"], { quiet: true }).catch(() => {});
+      spawnInboundArgs(["list"], { quiet: true }).catch(() => {});
+    }, FIVE_MIN);
   }
 
   ipcMain.handle("inbound:start", async () => {
@@ -2542,10 +2583,14 @@ function registerIpc() {
   ipcMain.handle("inbound:getAll", async (_event, filters = {}) => {
     const args = ["list"];
     if (filters.status) args.push("--status", String(filters.status));
-    return spawnInboundArgs(args);
+    ensureInboundDataPoll();
+    return spawnInboundArgs(args, { quiet: true });
   });
 
-  ipcMain.handle("inbound:getStats", async () => spawnInboundArgs(["stats"]));
+  ipcMain.handle("inbound:getStats", async () => {
+    ensureInboundDataPoll();
+    return spawnInboundArgs(["stats"], { quiet: true });
+  });
 
   ipcMain.handle("inbound:retry", async (_event, payload = {}) => {
     const id = Number(payload.id || payload);
@@ -2556,7 +2601,7 @@ function registerIpc() {
   ipcMain.handle("inbound:getDetail", async (_event, payload = {}) => {
     const id = Number(payload.id || payload);
     if (!id) throw new Error("Lead id is required.");
-    return spawnInboundArgs(["detail", "--id", String(id)]);
+    return spawnInboundArgs(["detail", "--id", String(id)], { quiet: true });
   });
 
   ipcMain.handle("inbound:test", async (_event, payload = {}) => {
@@ -2565,6 +2610,7 @@ function registerIpc() {
     const brand = String(payload.brand || payload.brand_name || "").trim();
     if (!url) throw new Error("Store URL is required.");
     const args = ["test", "--url", url, "--email", email, "--brand", brand];
+    ensureInboundDataPoll();
     return spawnInboundArgs(args);
   });
 

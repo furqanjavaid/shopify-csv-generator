@@ -6134,13 +6134,9 @@
             `[INFO] Queued inbound #${result && result.id ? result.id : "?"} — pipeline running in background`
           );
           await refreshInbound();
-          // Poll while processing
-          let polls = 0;
-          const timer = setInterval(async () => {
-            polls += 1;
-            await refreshInbound();
-            if (polls >= 40) clearInterval(timer);
-          }, 5000);
+          // Light follow-up refresh only (main list/stats poll is 5 min in main.js)
+          setTimeout(() => refreshInbound(), 60 * 1000);
+          setTimeout(() => refreshInbound(), 3 * 60 * 1000);
         } catch (err) {
           appendInboundLog(`[ERROR] ${err && err.message ? err.message : err}`);
         }

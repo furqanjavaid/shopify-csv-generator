@@ -242,23 +242,28 @@ def _run_cli_json(script_name: str, config: dict, timeout: int = 900) -> dict:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(PROJECT_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
     env["PYTHONUTF8"] = "1"
-    proc = subprocess.run(
-        [sys.executable, str(script)],
-        input=json.dumps(config, ensure_ascii=False),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        cwd=str(PROJECT_ROOT),
-        env=env,
-        timeout=timeout,
-    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script)],
+            input=json.dumps(config, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=str(PROJECT_ROOT),
+            env=env,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(
+            f"{script_name} timed out after {timeout}s"
+        ) from e
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     for line in combined.splitlines():
         for marker in ("<<<AUDIT_RESULT>>>", "<<<PROPOSAL_RESULT>>>"):
             if line.startswith(marker):
                 return json.loads(line[len(marker) :])
-        if line.startswith("[INFO]") or line.startswith("[WARNING]") or line.startswith("[ERROR]"):
+        if line.startswith("[ERROR]") or line.startswith("[WARNING]"):
             log(line)
     if proc.returncode != 0:
         raise RuntimeError(
@@ -448,18 +453,38 @@ def process_lead(lead_id: int, *, from_step: Optional[str] = None) -> dict:
         # ── Audit (skip if we already have audit data)
         if not audit_data:
             _set_status(lead_id, "auditing")
+            log(f"[INFO] Lead #{lead_id}: status → auditing")
             AUDIT_OUTPUT.mkdir(parents=True, exist_ok=True)
             log(f"[INFO] Lead #{lead_id}: starting audit on {store_url}")
-            audit_data = _run_cli_json(
-                "auditor_cli.py",
-                {
-                    "url": store_url,
-                    "mode": "batch",
-                    "outputFolder": str(AUDIT_OUTPUT),
-                },
-                timeout=1200,
-            )
-            audit_pdf = audit_data.get("pdf_path") or audit_pdf
+            try:
+                audit_data = _run_cli_json(
+                    "auditor_cli.py",
+                    {
+                        "url": store_url,
+                        "mode": "batch",
+                        "outputFolder": str(AUDIT_OUTPUT),
+                    },
+                    timeout=120,
+                )
+                audit_pdf = (audit_data.get("pdf_path") or audit_pdf or "").strip()
+                if not audit_data or not isinstance(audit_data, dict):
+                    raise RuntimeError("Audit returned no results")
+                if not audit_pdf or not os.path.isfile(audit_pdf):
+                    raise RuntimeError(
+                        "Audit returned empty or missing PDF path"
+                        + (f": {audit_pdf}" if audit_pdf else "")
+                    )
+            except Exception as audit_err:
+                err = str(audit_err)
+                log(f"[ERROR] Lead #{lead_id} audit failed: {err}")
+                _set_status(lead_id, "failed", error=f"Audit failed: {err}", append_error=True)
+                return {
+                    "ok": False,
+                    "id": lead_id,
+                    "status": "failed",
+                    "error": err,
+                    "step": "audit",
+                }
             _set_status(
                 lead_id,
                 "audit_done",
@@ -467,6 +492,7 @@ def process_lead(lead_id: int, *, from_step: Optional[str] = None) -> dict:
                 audit_result_json=json.dumps(audit_data, ensure_ascii=False),
                 region=region,
             )
+            log(f"[INFO] Lead #{lead_id}: audit complete → {audit_pdf}")
         elif (row["status"] or "") in ("received", "auditing", "failed"):
             _set_status(
                 lead_id,
@@ -474,6 +500,7 @@ def process_lead(lead_id: int, *, from_step: Optional[str] = None) -> dict:
                 audit_pdf_path=audit_pdf,
                 audit_result_json=json.dumps(audit_data, ensure_ascii=False),
             )
+            log(f"[INFO] Lead #{lead_id}: status → audit_done (resumed)")
 
         # ── Proposal
         if not proposal_pdf:
@@ -504,6 +531,7 @@ def process_lead(lead_id: int, *, from_step: Optional[str] = None) -> dict:
                 proposal_pdf_path=proposal_pdf,
                 region=region,
             )
+            log(f"[INFO] Lead #{lead_id}: proposal complete → {proposal_pdf}")
 
         # ── Outreach + CRM (idempotent if already queued)
         current = None
@@ -544,6 +572,7 @@ def process_lead(lead_id: int, *, from_step: Optional[str] = None) -> dict:
                 proposal_pdf_path=proposal_pdf,
                 audit_pdf_path=audit_pdf,
             )
+            log(f"[INFO] Lead #{lead_id}: outreach queued (crm_lead_id={crm_id})")
 
         log(f"[INFO] Lead #{lead_id}: pipeline complete → outreach_queued")
         return {"ok": True, "id": lead_id, "status": "outreach_queued"}
