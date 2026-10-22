@@ -1283,11 +1283,12 @@
         </header>
 
         <section class="card">
-          <h2 class="card-title">General</h2>
-          <label class="field-label" for="settings-output">Default output folder</label>
+          <h2 class="card-title">Data Folder</h2>
+          <p class="card-caption">All leads, audits, proposals, databases, and logs are stored here. Nothing is written to the C: drive.</p>
+          <label class="field-label" for="settings-data-folder">Master data folder</label>
           <div class="row">
-            <input class="input" id="settings-output" type="text" value="" placeholder="Select output folder…" />
-            <button class="btn-outline fixed" type="button" id="settings-browse-output">Browse</button>
+            <input class="input" id="settings-data-folder" type="text" value="D:\Sentivo Data" readonly />
+            <button class="btn-outline fixed" type="button" id="settings-browse-data-folder">Change</button>
           </div>
           <label class="field-label" for="settings-jobs">Max concurrent jobs</label>
           <input class="input" id="settings-jobs" type="number" min="1" max="8" value="1" />
@@ -1308,7 +1309,7 @@
         <section class="card">
           <h2 class="card-title">About</h2>
           <div class="about-list">
-            <div class="about-row"><span>Version</span><strong>v1.3.3</strong></div>
+            <div class="about-row"><span>Version</span><strong>v1.4.0</strong></div>
             <div class="about-row"><span>Company</span><strong>Sentivo Limited</strong></div>
             <div class="about-row">
               <span>GitHub</span>
@@ -1758,14 +1759,21 @@
         .split(/\r?\n/)
         .map((s) => s.trim())
         .filter(Boolean);
-      const outputFolder = document.getElementById("scraper-output").value.trim();
+      let outputFolder = document.getElementById("scraper-output").value.trim();
       if (!seeds.length) {
         alert("Enter at least one seed URL.");
         return;
       }
+      // Default to master exports folder when blank
       if (!outputFolder) {
-        alert("Choose an output folder.");
-        return;
+        try {
+          const mf = api() && api().getMasterFolder && (await api().getMasterFolder());
+          const master = (mf && (mf.masterFolder || mf.path)) || "D:\\Sentivo Data";
+          outputFolder = master.replace(/[\\/]+$/, "") + "\\exports";
+          document.getElementById("scraper-output").value = outputFolder;
+        } catch (_err) {
+          outputFolder = "D:\\Sentivo Data\\exports";
+        }
       }
 
       scraperSeedCount = seeds.length;
@@ -4075,22 +4083,6 @@
         }
       }
 
-      // Persist output folder so unlock checks work after restart
-      const leOutputInput = document.getElementById("le-output-folder");
-      try {
-        const savedFolder = localStorage.getItem("le-output-folder");
-        if (savedFolder && leOutputInput && !leOutputInput.value) {
-          leOutputInput.value = savedFolder;
-        }
-      } catch (_err) {}
-      if (leOutputInput) {
-        leOutputInput.addEventListener("change", () => {
-          try {
-            localStorage.setItem("le-output-folder", leOutputInput.value.trim());
-          } catch (_err) {}
-        });
-      }
-
       async function leRestoreUnlocksFromDb() {
         // Steps 6 + 7 always available (sidebar already bypasses locks)
         leUnlockStep("retention");
@@ -4098,10 +4090,6 @@
 
         const bridge = api();
         if (!bridge) return;
-
-        const outputFolder = (
-          document.getElementById("le-output-folder")?.value || ""
-        ).trim();
 
         const apply = (u) => {
           if (!u) return;
@@ -4131,15 +4119,13 @@
           if (u.inbound) leUnlockStep("inbound");
         };
 
-        // Primary: dedicated unlock check (folder artifacts + SQLite)
         if (typeof bridge.checkLeadEngineUnlocks === "function") {
           try {
-            const result = await bridge.checkLeadEngineUnlocks({ outputFolder });
+            const result = await bridge.checkLeadEngineUnlocks({});
             apply(result && result.unlocks);
           } catch (_err) {}
         }
 
-        // Fallback: existing outreach / CRM IPC status calls
         try {
           if (bridge.outreachStatus) {
             const o = await bridge.outreachStatus();
@@ -4190,18 +4176,6 @@
       }
 
       // Browse output folder
-      document.getElementById("le-browse-output").addEventListener("click", async () => {
-        const bridge = api();
-        if (!bridge) return;
-        const folder = await bridge.browseFolder();
-        if (folder) {
-          document.getElementById("le-output-folder").value = folder;
-          try {
-            localStorage.setItem("le-output-folder", folder);
-          } catch (_err) {}
-          leRestoreUnlocksFromDb();
-        }
-      });
 
       // Step 1: Lead Finder → Python backend
       const leFinderLog = document.getElementById("le-finder-log");
@@ -4382,14 +4356,9 @@
         }
         const industry = document.getElementById("le-industry").value.trim();
         const location = document.getElementById("le-location").value.trim();
-        const outputFolder = document.getElementById("le-output-folder").value.trim();
         const maxLeads = parseInt(document.getElementById("le-lead-limit").value, 10) || 50;
         if (!industry || !location) {
           alert("Enter industry and location.");
-          return;
-        }
-        if (!outputFolder) {
-          alert("Select an output folder.");
           return;
         }
         clearLog(leFinderLog, "[INFO] Starting Lead Finder…");
@@ -4419,7 +4388,6 @@
             industry,
             location,
             maxLeads,
-            outputFolder,
           });
         } catch (err) {
           leStopTimer(leFinderTimer, "le-finder-timer");
@@ -4447,9 +4415,9 @@
           alert("No leads to export yet.");
           return;
         }
-        const target = leCsvPath || document.getElementById("le-output-folder").value.trim();
+        const target = leCsvPath;
         if (!target) {
-          alert("Output file not available yet.");
+          alert("Output file not available yet. Run Lead Finder first.");
           return;
         }
         const result = await bridge.openPath(target);
@@ -4628,11 +4596,6 @@
           alert("Run Lead Finder first");
           return;
         }
-        const outputFolder = document.getElementById("le-output-folder").value.trim();
-        if (!outputFolder) {
-          alert("Select an output folder.");
-          return;
-        }
         clearLog(leAuditorLog, "[INFO] Starting Store Auditor…");
         leAuditResults = [];
         document.getElementById("le-auditor-tbody").innerHTML = "";
@@ -4656,7 +4619,6 @@
         try {
           await bridge.runLeadAuditor({
             leads: leLeads,
-            outputFolder,
             mode: "batch",
           });
         } catch (err) {
@@ -4939,11 +4901,6 @@
           alert("Run Store Auditor first.");
           return;
         }
-        const outputFolder = document.getElementById("le-output-folder").value.trim();
-        if (!outputFolder) {
-          alert("Select an output folder.");
-          return;
-        }
         clearLog(leProposalLog, "[INFO] Starting Proposal Generator…");
         leProposals = [];
         document.getElementById("le-proposal-tbody").innerHTML = "";
@@ -4971,7 +4928,6 @@
             leads: leLeads,
             auditResults: leAuditResults,
             location: document.getElementById("le-location").value.trim(),
-            outputFolder,
           });
         } catch (err) {
           leStopTimer(leProposalTimer, "le-proposal-timer");
@@ -6762,15 +6718,60 @@
         }
       });
 
-    // Settings
-    document.getElementById("settings-browse-output").addEventListener("click", async () => {
+    // Settings — master data folder
+    async function refreshSettingsDataFolder() {
       const bridge = api();
-      if (!bridge) return;
-      const folder = await bridge.browseFolder();
-      if (folder) document.getElementById("settings-output").value = folder;
-    });
-    document.getElementById("settings-save").addEventListener("click", () => {
-      alert("Settings saved locally in the UI (not persisted yet).");
+      const input = document.getElementById("settings-data-folder");
+      if (!bridge || !input) return;
+      try {
+        if (bridge.getMasterFolder) {
+          const res = await bridge.getMasterFolder();
+          const folder =
+            (res && (res.masterFolder || res.path)) || "D:\\Sentivo Data";
+          input.value = folder;
+        }
+      } catch (_err) {}
+    }
+    refreshSettingsDataFolder();
+
+    document
+      .getElementById("settings-browse-data-folder")
+      .addEventListener("click", async () => {
+        const bridge = api();
+        if (!bridge) return;
+        const folder = await bridge.browseFolder();
+        if (!folder) return;
+        if (/^[cC]:/.test(folder)) {
+          alert("Data folder cannot be on the C: drive. Choose a path on D: or another drive.");
+          return;
+        }
+        try {
+          if (bridge.setMasterFolder) {
+            const res = await bridge.setMasterFolder(folder);
+            const next =
+              (res && (res.masterFolder || res.path)) || folder;
+            document.getElementById("settings-data-folder").value = next;
+            alert("Data folder updated to:\n" + next);
+          } else {
+            document.getElementById("settings-data-folder").value = folder;
+          }
+        } catch (err) {
+          alert(err && err.message ? err.message : String(err));
+        }
+      });
+    document.getElementById("settings-save").addEventListener("click", async () => {
+      const bridge = api();
+      const folder = document.getElementById("settings-data-folder").value.trim();
+      if (!bridge || !bridge.setMasterFolder) {
+        alert("Settings saved locally in the UI.");
+        return;
+      }
+      try {
+        await bridge.setMasterFolder(folder);
+        alert("Settings saved.\nData folder: " + folder);
+      } catch (err) {
+        alert(err && err.message ? err.message : String(err));
+      }
     });
   </script>
 </body>

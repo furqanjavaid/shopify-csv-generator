@@ -24,12 +24,18 @@ CLI_DIR = Path(__file__).resolve().parent
 LEAD_ENGINE_DIR = CLI_DIR / "lead_engine"
 SENTIVO_PKG = CLI_DIR.parent  # sentivo_extractor/
 PROJECT_ROOT = SENTIVO_PKG.parent  # repo root
-LOG_PATH = SENTIVO_PKG / "data" / "scheduler_log.txt"
 
 if str(LEAD_ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(LEAD_ENGINE_DIR))
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+try:
+    from sentivo_extractor.config import log_path as _cfg_log, ensure_master_structure
+    ensure_master_structure()
+    LOG_PATH = Path(_cfg_log("scheduler_log.txt"))
+except Exception:
+    LOG_PATH = SENTIVO_PKG / "data" / "scheduler_log.txt"
 
 
 def log(msg: str) -> None:

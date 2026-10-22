@@ -2274,12 +2274,19 @@ def main() -> None:
             return url
 
     url = clean_audit_url(url)
-
-    if not output_folder:
-        output_folder = os.path.join(os.path.expanduser("~"), "Desktop", "store-audits")
-    os.makedirs(output_folder, exist_ok=True)
-
     domain = safe_domain(url)
+
+    try:
+        from sentivo_extractor.config import leads_folder, ensure_master_structure
+        ensure_master_structure()
+        if not output_folder:
+            output_folder = leads_folder(domain)
+    except Exception:
+        if not output_folder:
+            output_folder = os.path.join(os.path.expanduser("~"), "Desktop", "store-audits")
+    os.makedirs(output_folder, exist_ok=True)
+    os.makedirs(os.path.join(output_folder, "screenshots"), exist_ok=True)
+
     log(f"[INFO] Starting Store Auditor — {url}")
     log(f"[INFO] Mode: {mode}")
     log(f"[INFO] Output: {output_folder}")
@@ -2333,10 +2340,7 @@ def main() -> None:
         )
 
     pdf_path = ""
-    pdf_path = os.path.join(
-        output_folder,
-        f"audit_{domain}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf",
-    )
+    pdf_path = os.path.join(output_folder, f"audit_{domain}.pdf")
     try:
         result_preview = {
             "url": url,

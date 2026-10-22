@@ -20,9 +20,17 @@ from typing import Any, Optional
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-DATA_DIR = Path(r"D:\Sentivo Tools\sentivo_extractor\data")
-CRM_DB_PATH = DATA_DIR / "crm.db"
-LOG_PATH = DATA_DIR / "retention_log.txt"
+try:
+    from sentivo_extractor.config import db_path as _cfg_db, log_path as _cfg_log, ensure_master_structure
+except Exception:
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from sentivo_extractor.config import db_path as _cfg_db, log_path as _cfg_log, ensure_master_structure
+
+ensure_master_structure()
+DATA_DIR = Path(_cfg_db("crm.db")).parent
+CRM_DB_PATH = Path(_cfg_db("crm.db"))
+LOG_PATH = Path(_cfg_log("retention_log.txt"))
 
 DEFAULT_THRESHOLD_DAYS = 60
 TOUCHPOINT_TYPES = (

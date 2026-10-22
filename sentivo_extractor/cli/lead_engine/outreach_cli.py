@@ -44,9 +44,18 @@ SEQUENCE_DAYS = {
 
 MAX_RETRIES = 3
 
-DATA_DIR = Path(r"D:\Sentivo Tools\sentivo_extractor\data")
-DB_PATH = DATA_DIR / "outreach_queue.db"
-LOG_PATH = DATA_DIR / "outreach_log.txt"
+# Paths resolved from master data folder (D:\Sentivo Data)
+try:
+    from sentivo_extractor.config import db_path as _cfg_db, log_path as _cfg_log, ensure_master_structure
+except Exception:
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from sentivo_extractor.config import db_path as _cfg_db, log_path as _cfg_log, ensure_master_structure
+
+ensure_master_structure()
+DB_PATH = Path(_cfg_db("outreach_queue.db"))
+LOG_PATH = Path(_cfg_log("outreach_log.txt"))
+DATA_DIR = DB_PATH.parent
 
 
 def log(msg: str) -> None:

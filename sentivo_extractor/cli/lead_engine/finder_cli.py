@@ -740,19 +740,25 @@ def main():
     industry      = config.get("industry", "").strip()
     location      = config.get("location", "").strip()
     max_leads     = int(config.get("maxLeads", 50))
-    output_folder = config.get("outputFolder", "").strip()
 
     if not industry or not location:
         log("[ERROR] Industry and location are required.")
         sys.exit(1)
 
-    if not output_folder:
-        output_folder = os.path.join(os.path.expanduser("~"), "Desktop")
+    try:
+        from sentivo_extractor.config import leads_run_folder, ensure_master_structure
+    except Exception:
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        from sentivo_extractor.config import leads_run_folder, ensure_master_structure
 
-    os.makedirs(output_folder, exist_ok=True)
+    ensure_master_structure()
+    safe_industry = re.sub(r"[^\w]", "_", industry)
+    safe_location = re.sub(r"[^\w]", "_", location)
+    output_folder = leads_run_folder(f"{safe_industry}_{safe_location}")
 
     log(f"[INFO] Starting Lead Finder — {industry} in {location}")
     log(f"[INFO] Max leads: {max_leads}")
+    log(f"[INFO] Output: {output_folder}")
 
     session = requests.Session()
     session.headers.update({
@@ -925,13 +931,8 @@ def main():
     # Sort by score
     leads.sort(key=lambda x: x["score"], reverse=True)
 
-    # Save CSV
-    safe_industry = re.sub(r'[^\w]', '_', industry)
-    safe_location = re.sub(r'[^\w]', '_', location)
-    csv_path = os.path.join(
-        output_folder,
-        f"leads_{safe_industry}_{safe_location}.csv"
-    )
+    # Save CSV into this run's leads folder
+    csv_path = os.path.join(output_folder, "leads.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=[
             "name", "website", "shopify", "email",

@@ -143,6 +143,16 @@ contextBridge.exposeInMainWorld("sentivo", {
   outreachStatus: () => ipcRenderer.invoke("outreach:status"),
   checkLeadEngineUnlocks: (config) =>
     ipcRenderer.invoke("lead-engine:check-unlocks", config || {}),
+  getMasterFolder: () => ipcRenderer.invoke("config:getMasterFolder"),
+  setMasterFolder: (pathOrConfig) =>
+    ipcRenderer.invoke(
+      "config:setMasterFolder",
+      typeof pathOrConfig === "string"
+        ? { path: pathOrConfig }
+        : pathOrConfig || {}
+    ),
+  bootstrapMasterFolder: () => ipcRenderer.invoke("config:bootstrap"),
+  onMasterFolderNotice: (cb) => subscribe("master-folder-notice", cb),
   outreachProcess: () => ipcRenderer.invoke("outreach:process"),
   outreachPause: (id) => ipcRenderer.invoke("outreach:pause", { id }),
   outreachResume: (id) => ipcRenderer.invoke("outreach:resume", { id }),

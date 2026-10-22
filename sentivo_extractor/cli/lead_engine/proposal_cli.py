@@ -993,9 +993,6 @@ def main() -> None:
     audit = config.get("audit") or {}
     location = str(config.get("location") or "").strip()
     output_folder = str(config.get("outputFolder") or "").strip()
-    if not output_folder:
-        output_folder = os.path.join(os.path.expanduser("~"), "Desktop", "proposals")
-    os.makedirs(output_folder, exist_ok=True)
 
     website = str(lead.get("website") or "").strip()
     domain = str(audit.get("domain") or "").strip()
@@ -1003,8 +1000,19 @@ def main() -> None:
         domain = re.sub(r"^https?://(www\.)?", "", website).split("/")[0]
         audit = {**audit, "domain": domain}
 
+    try:
+        from sentivo_extractor.config import leads_folder, ensure_master_structure
+        ensure_master_structure()
+        if not output_folder:
+            output_folder = leads_folder(domain or website or "store")
+    except Exception:
+        if not output_folder:
+            output_folder = os.path.join(os.path.expanduser("~"), "Desktop", "proposals")
+    os.makedirs(output_folder, exist_ok=True)
+
     store_name = str(lead.get("name") or domain or "store").strip()
     log(f"[INFO] Generating proposal for {store_name} ({domain or website})")
+    log(f"[INFO] Output: {output_folder}")
 
     region = detect_region(location, website or domain)
     log(f"[INFO] Detected region: {region}")
@@ -1022,8 +1030,7 @@ def main() -> None:
     rating = rate_proposal(proposal_text, region, lead, audit)
     log(f"[INFO] Proposal rating: {rating['score']}/{rating['max']} — {rating['label']}")
 
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    pdf_name = f"proposal_{_safe_name(domain or store_name)}_{stamp}.pdf"
+    pdf_name = f"proposal_{_safe_name(domain or store_name)}.pdf"
     pdf_path = os.path.join(output_folder, pdf_name)
     try:
         generate_proposal_pdf(proposal_text, pdf_path)

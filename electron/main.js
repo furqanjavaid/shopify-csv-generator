@@ -51,11 +51,84 @@ const ROBOTS_SITEMAP_CLI = path.join(
   "robots_sitemap_cli.py"
 );
 const IMAGE_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
-const DATA_DIR = path.join(PROJECT_ROOT, "data");
-const CLIENTS_JSON = path.join(DATA_DIR, "clients.json");
-const INVOICES_JSON = path.join(DATA_DIR, "invoices.json");
-const EXPENSES_JSON = path.join(DATA_DIR, "expenses.json");
-const INVOICE_SETTINGS_JSON = path.join(DATA_DIR, "invoice-settings.json");
+const APP_CONFIG_PATH = path.join(PROJECT_ROOT, "config.json");
+const DEFAULT_MASTER_FOLDER = "D:\\Sentivo Data";
+
+function readAppConfig() {
+  try {
+    if (fs.existsSync(APP_CONFIG_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(APP_CONFIG_PATH, "utf8"));
+      if (raw && typeof raw === "object") return raw;
+    }
+  } catch (_err) {}
+  return { master_folder: DEFAULT_MASTER_FOLDER, version: "1.4.0" };
+}
+
+function writeAppConfig(cfg) {
+  const next = {
+    master_folder: String(
+      (cfg && cfg.master_folder) || DEFAULT_MASTER_FOLDER
+    ).trim() || DEFAULT_MASTER_FOLDER,
+    version: String((cfg && cfg.version) || "1.4.0"),
+  };
+  fs.mkdirSync(path.dirname(APP_CONFIG_PATH), { recursive: true });
+  fs.writeFileSync(APP_CONFIG_PATH, JSON.stringify(next, null, 2), "utf8");
+  try {
+    fs.mkdirSync(next.master_folder, { recursive: true });
+    fs.writeFileSync(
+      path.join(next.master_folder, "config.json"),
+      JSON.stringify(next, null, 2),
+      "utf8"
+    );
+  } catch (_err) {}
+  return next;
+}
+
+function getMasterFolder() {
+  return readAppConfig().master_folder || DEFAULT_MASTER_FOLDER;
+}
+
+function masterPath(...parts) {
+  return path.join(getMasterFolder(), ...parts);
+}
+
+function ensureMasterStructure(masterFolder) {
+  const root = masterFolder || getMasterFolder();
+  fs.mkdirSync(root, { recursive: true });
+  for (const name of ["leads", "db", "logs", "exports", "uploads"]) {
+    fs.mkdirSync(path.join(root, name), { recursive: true });
+  }
+  return root;
+}
+
+function exportsDir() {
+  const p = masterPath("exports");
+  fs.mkdirSync(p, { recursive: true });
+  return p;
+}
+
+function uploadsDir() {
+  const p = masterPath("uploads");
+  fs.mkdirSync(p, { recursive: true });
+  return p;
+}
+
+function dbDir() {
+  const p = masterPath("db");
+  fs.mkdirSync(p, { recursive: true });
+  return p;
+}
+
+/** App invoice/expense JSON still lives under master exports/config area */
+const DATA_DIR = () => {
+  const p = masterPath("exports", "app-data");
+  fs.mkdirSync(p, { recursive: true });
+  return p;
+};
+const CLIENTS_JSON = () => path.join(DATA_DIR(), "clients.json");
+const INVOICES_JSON = () => path.join(DATA_DIR(), "invoices.json");
+const EXPENSES_JSON = () => path.join(DATA_DIR(), "expenses.json");
+const INVOICE_SETTINGS_JSON = () => path.join(DATA_DIR(), "invoice-settings.json");
 const DEFAULT_INVOICE_SETTINGS = {
   bankName: "",
   accountName: "",
@@ -65,10 +138,90 @@ const DEFAULT_INVOICE_SETTINGS = {
   payoneerLink: "",
   paypalLink: "",
 };
-const DOWNLOADS_DIR = path.join(
-  process.env.USERPROFILE || process.env.HOME || "",
-  "Downloads"
-);
+
+/**
+ * Bootstrap master folder + migrate legacy DBs/logs (copy only).
+ * Returns { master_folder, created, notice }.
+ */
+function bootstrapMasterDataFolder() {
+  const before = fs.existsSync(getMasterFolder());
+  if (!fs.existsSync(APP_CONFIG_PATH)) {
+    writeAppConfig({
+      master_folder: DEFAULT_MASTER_FOLDER,
+      version: "1.4.0",
+    });
+  }
+  const master = ensureMasterStructure();
+  const created = !before;
+
+  const legacyDirs = [
+    path.join(PROJECT_ROOT, "sentivo_extractor", "data"),
+    "D:\\Leads",
+    path.join(PROJECT_ROOT, "data"),
+  ];
+  const dbNames = ["crm.db", "outreach_queue.db", "inbound_leads.db"];
+  const logNames = [
+    "outreach_log.txt",
+    "crm_log.txt",
+    "retention_log.txt",
+    "inbound_log.txt",
+    "scheduler_log.txt",
+  ];
+  for (const legacy of legacyDirs) {
+    if (!fs.existsSync(legacy)) continue;
+    for (const name of dbNames) {
+      const src = path.join(legacy, name);
+      const dest = path.join(dbDir(), name);
+      try {
+        if (fs.existsSync(src) && !fs.existsSync(dest)) {
+          fs.copyFileSync(src, dest);
+        }
+      } catch (_err) {}
+    }
+    for (const name of logNames) {
+      const src = path.join(legacy, name);
+      const dest = masterPath("logs", name);
+      try {
+        if (fs.existsSync(src) && !fs.existsSync(dest)) {
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.copyFileSync(src, dest);
+        }
+      } catch (_err) {}
+    }
+  }
+
+  // Also run Python bootstrap for inbound table migration etc.
+  try {
+    ensurePython();
+    const { execFileSync } = require("child_process");
+    execFileSync(
+      PYTHON_EXE,
+      [
+        "-c",
+        "from sentivo_extractor.config import bootstrap; import json; print(json.dumps(bootstrap()))",
+      ],
+      {
+        cwd: PROJECT_ROOT,
+        encoding: "utf8",
+        timeout: 20000,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          PYTHONPATH: PROJECT_ROOT + path.delimiter + (process.env.PYTHONPATH || ""),
+          PYTHONUTF8: "1",
+        },
+      }
+    );
+  } catch (_err) {}
+
+  return {
+    master_folder: master,
+    created,
+    notice: created
+      ? `Data folder created at ${master}`
+      : null,
+  };
+}
 
 let mainWindow = null;
 
@@ -587,8 +740,8 @@ function registerIpc() {
     }
     const files = Array.isArray(config.files) ? config.files.filter(Boolean) : [];
     if (!files.length) throw new Error("Select at least one image.");
-    const outputFolder = String(config.output_folder || config.outputFolder || "").trim();
-    if (!outputFolder) throw new Error("Output folder is required.");
+    let outputFolder = String(config.output_folder || config.outputFolder || "").trim();
+    if (!outputFolder) outputFolder = exportsDir();
 
     ensurePython();
     const job = jobs.resizer;
@@ -827,9 +980,9 @@ function registerIpc() {
   ipcMain.handle("robots-sitemap:export-csv", async (_event, payload = {}) => {
     const rows = Array.isArray(payload.rows) ? payload.rows : [];
     if (!rows.length) throw new Error("No results to export.");
-    fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
+    const EXPORTS_DIR = exportsDir();
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    const outPath = path.join(DOWNLOADS_DIR, `sitemap-check-${stamp}.csv`);
+    const outPath = path.join(EXPORTS_DIR, `sitemap-check-${stamp}.csv`);
     const escape = (v) => {
       const s = String(v == null ? "" : v);
       if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
@@ -846,9 +999,9 @@ function registerIpc() {
 
   ipcMain.handle("run-scraper", async (_event, config = {}) => {
     const urls = Array.isArray(config.urls) ? config.urls : [];
-    const outputFolder = String(config.outputFolder || "").trim();
+    let outputFolder = String(config.outputFolder || "").trim();
     if (!urls.length) throw new Error("No seed URLs provided.");
-    if (!outputFolder) throw new Error("Output folder is required.");
+    if (!outputFolder) outputFolder = exportsDir();
     if (!fs.existsSync(MAIN_PY)) throw new Error(`main.py not found: ${MAIN_PY}`);
 
     const csvPath = writeSeedCsv(outputFolder, urls);
@@ -895,11 +1048,11 @@ function registerIpc() {
 
   ipcMain.handle("run-converter", async (_event, config = {}) => {
     const inputFolder = String(config.inputFolder || "").trim();
-    const outputFolder = String(config.outputFolder || "").trim();
+    let outputFolder = String(config.outputFolder || "").trim();
     const format = String(config.format || "WEBP").trim();
     const quality = String(config.quality ?? "85").trim();
     if (!inputFolder) throw new Error("Input folder is required.");
-    if (!outputFolder) throw new Error("Output folder is required.");
+    if (!outputFolder) outputFolder = exportsDir();
     if (!fs.existsSync(IMAGE_CONVERTER_PY)) {
       throw new Error(`image_converter.py not found: ${IMAGE_CONVERTER_PY}`);
     }
@@ -991,9 +1144,12 @@ function registerIpc() {
     if (sources.length < 2) {
       throw new Error("Add at least 2 source files before merging.");
     }
-    const settings = payload.settings || {};
-    const outputFolder = String(settings.output_folder || "").trim();
-    if (!outputFolder) throw new Error("Output folder is required.");
+    const settings = { ...(payload.settings || {}) };
+    let outputFolder = String(settings.output_folder || "").trim();
+    if (!outputFolder) {
+      outputFolder = exportsDir();
+      settings.output_folder = outputFolder;
+    }
 
     return spawnPythonJobWithStdin({
       jobName: "merger",
@@ -1044,19 +1200,19 @@ function registerIpc() {
     return { ok: true, path: filePath, count: arr.length };
   }
 
-  ipcMain.handle("invoices:read-clients", async () => readJsonArray(CLIENTS_JSON));
+  ipcMain.handle("invoices:read-clients", async () => readJsonArray(CLIENTS_JSON()));
   ipcMain.handle("invoices:write-clients", async (_event, clients) =>
-    writeJsonArray(CLIENTS_JSON, clients)
+    writeJsonArray(CLIENTS_JSON(), clients)
   );
-  ipcMain.handle("invoices:read-invoices", async () => readJsonArray(INVOICES_JSON));
+  ipcMain.handle("invoices:read-invoices", async () => readJsonArray(INVOICES_JSON()));
   ipcMain.handle("invoices:write-invoices", async (_event, invoices) =>
-    writeJsonArray(INVOICES_JSON, invoices)
+    writeJsonArray(INVOICES_JSON(), invoices)
   );
 
   function readInvoiceSettings() {
-    ensureDataFile(INVOICE_SETTINGS_JSON, DEFAULT_INVOICE_SETTINGS);
+    ensureDataFile(INVOICE_SETTINGS_JSON(), DEFAULT_INVOICE_SETTINGS);
     try {
-      const raw = fs.readFileSync(INVOICE_SETTINGS_JSON, "utf8");
+      const raw = fs.readFileSync(INVOICE_SETTINGS_JSON(), "utf8");
       const data = JSON.parse(raw || "{}");
       return { ...DEFAULT_INVOICE_SETTINGS, ...(data && typeof data === "object" ? data : {}) };
     } catch (_err) {
@@ -1065,17 +1221,17 @@ function registerIpc() {
   }
 
   function writeInvoiceSettings(settings) {
-    fs.mkdirSync(path.dirname(INVOICE_SETTINGS_JSON), { recursive: true });
+    fs.mkdirSync(path.dirname(INVOICE_SETTINGS_JSON()), { recursive: true });
     const next = {
       ...DEFAULT_INVOICE_SETTINGS,
       ...(settings && typeof settings === "object" ? settings : {}),
     };
     fs.writeFileSync(
-      INVOICE_SETTINGS_JSON,
+      INVOICE_SETTINGS_JSON(),
       JSON.stringify(next, null, 2),
       "utf8"
     );
-    return { ok: true, path: INVOICE_SETTINGS_JSON, settings: next };
+    return { ok: true, path: INVOICE_SETTINGS_JSON(), settings: next };
   }
 
   ipcMain.handle("invoices:read-settings", async () => readInvoiceSettings());
@@ -1089,8 +1245,8 @@ function registerIpc() {
     }
     const number = String(invoice.number || "INV-000").trim() || "INV-000";
     const safeName = number.replace(/[<>:"/\\|?*]/g, "_");
-    fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
-    const outputPath = path.join(DOWNLOADS_DIR, `${safeName}.pdf`);
+    const EXPORTS_DIR = exportsDir();
+    const outputPath = path.join(EXPORTS_DIR, `${safeName}.pdf`);
     const result = await runPythonJson(INVOICE_PDF_CLI, {
       output_path: outputPath,
       invoice,
@@ -1107,18 +1263,18 @@ function registerIpc() {
     return { ok: true, path: pdfPath };
   });
 
-  ipcMain.handle("expenses:read", async () => readJsonArray(EXPENSES_JSON));
+  ipcMain.handle("expenses:read", async () => readJsonArray(EXPENSES_JSON()));
   ipcMain.handle("expenses:write", async (_event, expenses) =>
-    writeJsonArray(EXPENSES_JSON, expenses)
+    writeJsonArray(EXPENSES_JSON(), expenses)
   );
 
   ipcMain.handle("expenses:export-csv", async (_event, payload = {}) => {
     const rows = Array.isArray(payload.expenses) ? payload.expenses : [];
     const month = String(payload.month || "expenses").trim() || "expenses";
     if (!rows.length) throw new Error("No expenses to export.");
-    fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
+    const EXPORTS_DIR = exportsDir();
     const safe = month.replace(/[<>:"/\\|?*\s]+/g, "-").toLowerCase();
-    const outPath = path.join(DOWNLOADS_DIR, `expenses-${safe}.csv`);
+    const outPath = path.join(EXPORTS_DIR, `expenses-${safe}.csv`);
     const escape = (v) => {
       const s = String(v == null ? "" : v);
       if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
@@ -1150,8 +1306,8 @@ function registerIpc() {
     const month = String(payload.month || "Expenses").trim() || "Expenses";
     if (!expenses.length) throw new Error("No expenses to export.");
     const safe = month.replace(/[<>:"/\\|?*\s]+/g, "-").toLowerCase();
-    fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
-    const outputPath = path.join(DOWNLOADS_DIR, `expenses-${safe}.pdf`);
+    const EXPORTS_DIR = exportsDir();
+    const outputPath = path.join(EXPORTS_DIR, `expenses-${safe}.pdf`);
     const result = await runPythonJson(EXPENSE_PDF_CLI, {
       output_path: outputPath,
       month,
@@ -1401,13 +1557,11 @@ function registerIpc() {
     }
 
     const leads = Array.isArray(config.leads) ? config.leads : [];
+    // outputFolder optional — auditor_cli resolves master leads/{domain}_{date}/
     const outputFolder = String(config.outputFolder || "").trim();
     const mode = String(config.mode || "batch").trim() || "batch";
     if (!leads.length) {
       throw new Error("No leads to audit.");
-    }
-    if (!outputFolder) {
-      throw new Error("Output folder is required.");
     }
 
     job.stopped = false;
@@ -1557,12 +1711,10 @@ function registerIpc() {
       ? config.auditResults
       : [];
     const location = String(config.location || "").trim();
+    // outputFolder optional — proposal_cli resolves master leads/{domain}_{date}/
     const outputFolder = String(config.outputFolder || "").trim();
     if (!auditResults.length && !leads.length) {
       throw new Error("No audit results to generate proposals from.");
-    }
-    if (!outputFolder) {
-      throw new Error("Output folder is required.");
     }
 
     const normHost = (raw) => {
@@ -1858,8 +2010,7 @@ function registerIpc() {
    * Restore Lead Engine step unlocks after restart by inspecting
    * output-folder artifacts + SQLite DBs (outreach_queue / crm).
    */
-  ipcMain.handle("lead-engine:check-unlocks", async (_event, payload = {}) => {
-    const outputFolder = String(payload.outputFolder || "").trim();
+  ipcMain.handle("lead-engine:check-unlocks", async (_event, _payload = {}) => {
     const unlocks = {
       auditor: false,
       proposal: false,
@@ -1874,7 +2025,7 @@ function registerIpc() {
     };
 
     const scanDir = (dir, depth = 0) => {
-      if (!dir || depth > 3) return;
+      if (!dir || depth > 4) return;
       let entries = [];
       try {
         if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
@@ -1898,11 +2049,16 @@ function registerIpc() {
         if (
           (lower.startsWith("audit_") && lower.endsWith(".pdf")) ||
           (lower.includes("audit") && lower.endsWith(".csv")) ||
-          (lower.startsWith("leads_") && lower.endsWith(".csv"))
+          lower === "leads.csv" ||
+          (lower.startsWith("leads_") && lower.endsWith(".csv")) ||
+          (lower.startsWith("run_") && false)
         ) {
           unlocks.auditor = true;
           if (lower.startsWith("audit_") || lower.includes("audit")) {
             unlocks.auditCount += 1;
+          }
+          if (lower === "leads.csv" || lower.startsWith("leads_")) {
+            unlocks.auditor = true;
           }
         }
         if (lower.startsWith("proposal_") && lower.endsWith(".pdf")) {
@@ -1912,12 +2068,12 @@ function registerIpc() {
       }
     };
 
-    if (outputFolder) scanDir(outputFolder);
+    scanDir(masterPath("leads"));
+    scanDir(exportsDir());
 
-    // Direct SQLite counts (avoid spawning Python on every load)
-    const extractorData = path.join(PROJECT_ROOT, "sentivo_extractor", "data");
-    const countSqlite = (dbPath, sql) => {
+    const countSqlite = (dbFile, sql) => {
       try {
+        const dbPath = path.join(dbDir(), dbFile);
         if (!fs.existsSync(dbPath)) return 0;
         const { execFileSync } = require("child_process");
         const script = `
@@ -1942,24 +2098,51 @@ conn.close()
     };
 
     unlocks.outreachCount = countSqlite(
-      path.join(extractorData, "outreach_queue.db"),
+      "outreach_queue.db",
       "SELECT COUNT(*) FROM outreach_queue"
     );
-    unlocks.crmCount = countSqlite(
-      path.join(extractorData, "crm.db"),
-      "SELECT COUNT(*) FROM leads"
-    );
+    unlocks.crmCount = countSqlite("crm.db", "SELECT COUNT(*) FROM leads");
     if (unlocks.outreachCount > 0) unlocks.outreach = true;
     if (unlocks.crmCount > 0) unlocks.crm = true;
 
-    // Cascade: later steps imply earlier ones were completed
     if (unlocks.crm || unlocks.outreach) {
       unlocks.proposal = true;
       unlocks.auditor = true;
     }
     if (unlocks.proposal) unlocks.auditor = true;
 
-    return { ok: true, unlocks };
+    return { ok: true, unlocks, masterFolder: getMasterFolder() };
+  });
+
+  ipcMain.handle("config:getMasterFolder", async () => {
+    const master = getMasterFolder();
+    return {
+      ok: true,
+      masterFolder: master,
+      path: master,
+      version: readAppConfig().version || "1.4.0",
+    };
+  });
+
+  ipcMain.handle("config:setMasterFolder", async (_event, payload = {}) => {
+    const next = String(
+      (payload && (payload.path || payload.masterFolder || payload.folder)) || ""
+    ).trim();
+    if (!next) throw new Error("Master folder path is required.");
+    // Refuse C: drive for data storage
+    if (/^[cC]:/.test(next)) {
+      throw new Error("Data folder cannot be on the C: drive. Choose a path on D: or another drive.");
+    }
+    writeAppConfig({
+      ...readAppConfig(),
+      master_folder: next,
+    });
+    ensureMasterStructure(next);
+    return { ok: true, masterFolder: next, path: next };
+  });
+
+  ipcMain.handle("config:bootstrap", async () => {
+    return { ok: true, ...bootstrapMasterDataFolder() };
   });
 
   ipcMain.handle("outreach:pause", async (_event, payload = {}) => {
@@ -2832,8 +3015,28 @@ conn.close()
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
+  const boot = bootstrapMasterDataFolder();
   registerIpc();
   createWindow();
+
+  // One-time notice after window is ready
+  if (boot && boot.notice) {
+    setTimeout(() => {
+      sendToRenderer("master-folder-notice", {
+        message: boot.notice,
+        masterFolder: boot.master_folder,
+      });
+      try {
+        dialog.showMessageBox({
+          type: "info",
+          title: "Sentivo Data Folder",
+          message: boot.notice,
+          detail: "All leads, audits, proposals, databases, and logs are stored here.",
+          buttons: ["OK"],
+        });
+      } catch (_err) {}
+    }, 1200);
+  }
 
   // Single master scheduler + Flask inbound webhook (no per-module schedulers)
   if (typeof global.__sentivoStartLeadEngineServices === "function") {

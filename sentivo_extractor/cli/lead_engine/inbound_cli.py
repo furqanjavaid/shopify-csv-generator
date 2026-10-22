@@ -24,17 +24,35 @@ from urllib.parse import urlparse
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-DATA_DIR = Path(r"D:\Sentivo Tools\sentivo_extractor\data")
-CRM_DB_PATH = DATA_DIR / "crm.db"
-LOG_PATH = DATA_DIR / "inbound_log.txt"
+try:
+    from sentivo_extractor.config import (
+        db_path as _cfg_db,
+        log_path as _cfg_log,
+        ensure_master_structure,
+        leads_folder as _cfg_leads_folder,
+        safe_domain as _cfg_safe_domain,
+    )
+except Exception:
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from sentivo_extractor.config import (
+        db_path as _cfg_db,
+        log_path as _cfg_log,
+        ensure_master_structure,
+        leads_folder as _cfg_leads_folder,
+        safe_domain as _cfg_safe_domain,
+    )
+
+ensure_master_structure()
+DATA_DIR = Path(_cfg_db("inbound_leads.db")).parent
+INBOUND_DB_PATH = Path(_cfg_db("inbound_leads.db"))
+CRM_DB_PATH = Path(_cfg_db("crm.db"))
+LOG_PATH = Path(_cfg_log("inbound_log.txt"))
 CLI_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = CLI_DIR.parents[2]
 
 WEBHOOK_HOST = "0.0.0.0"
 WEBHOOK_PORT = 5678
-
-AUDIT_OUTPUT = Path(os.path.expanduser("~")) / "Desktop" / "store-audits" / "inbound"
-PROPOSAL_OUTPUT = Path(os.path.expanduser("~")) / "Desktop" / "proposals" / "inbound"
 
 VALID_INBOUND_STATUSES = (
     "received",
@@ -95,6 +113,14 @@ def _row_to_dict(row: Optional[sqlite3.Row]) -> Optional[dict]:
 
 
 def _conn() -> sqlite3.Connection:
+    """Inbound trap DB (inbound_leads.db)."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(INBOUND_DB_PATH), timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _crm_conn() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(CRM_DB_PATH), timeout=30)
     conn.row_factory = sqlite3.Row
@@ -105,38 +131,6 @@ def init_db() -> bool:
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         with _conn() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS leads (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    brand_name TEXT NOT NULL,
-                    domain TEXT,
-                    email TEXT,
-                    region TEXT,
-                    score REAL,
-                    phone TEXT,
-                    socials TEXT,
-                    status TEXT DEFAULT 'new',
-                    audit_score REAL,
-                    audit_issues_json TEXT,
-                    proposal_pdf_path TEXT,
-                    outreach_queue_id INTEGER,
-                    created_at TEXT,
-                    last_activity_at TEXT
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS activity_log (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    lead_id INTEGER NOT NULL,
-                    activity_type TEXT NOT NULL,
-                    description TEXT,
-                    created_at TEXT
-                )
-                """
-            )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS inbound_leads (
@@ -316,7 +310,7 @@ def _upsert_crm_inbound(
     issues_json = json.dumps(audit.get("issues") or [], ensure_ascii=False)
     now = _now()
 
-    with _conn() as conn:
+    with _crm_conn() as conn:
         existing = None
         if email:
             existing = conn.execute(
@@ -454,7 +448,7 @@ def process_lead(lead_id: int, *, from_step: Optional[str] = None) -> dict:
         if not audit_data:
             _set_status(lead_id, "auditing")
             log(f"[INFO] Lead #{lead_id}: status → auditing")
-            AUDIT_OUTPUT.mkdir(parents=True, exist_ok=True)
+            lead_out = Path(_cfg_leads_folder(_cfg_safe_domain(store_url)))
             log(f"[INFO] Lead #{lead_id}: starting audit on {store_url}")
             try:
                 audit_data = _run_cli_json(
@@ -462,7 +456,7 @@ def process_lead(lead_id: int, *, from_step: Optional[str] = None) -> dict:
                     {
                         "url": store_url,
                         "mode": "batch",
-                        "outputFolder": str(AUDIT_OUTPUT),
+                        "outputFolder": str(lead_out),
                     },
                     timeout=120,
                 )
@@ -504,7 +498,13 @@ def process_lead(lead_id: int, *, from_step: Optional[str] = None) -> dict:
 
         # ── Proposal
         if not proposal_pdf:
-            PROPOSAL_OUTPUT.mkdir(parents=True, exist_ok=True)
+            lead_out = Path(
+                _cfg_leads_folder(
+                    _cfg_safe_domain(
+                        (audit_data.get("domain") if audit_data else "") or store_url
+                    )
+                )
+            )
             log(f"[INFO] Lead #{lead_id}: generating proposal")
             proposal = _run_cli_json(
                 "proposal_cli.py",
@@ -516,7 +516,7 @@ def process_lead(lead_id: int, *, from_step: Optional[str] = None) -> dict:
                     },
                     "audit": audit_data,
                     "location": region,
-                    "outputFolder": str(PROPOSAL_OUTPUT),
+                    "outputFolder": str(lead_out),
                 },
                 timeout=300,
             )

@@ -22,15 +22,31 @@ from typing import Any, Optional
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-DATA_DIR = Path(r"D:\Sentivo Tools\sentivo_extractor\data")
-CRM_DB_PATH = DATA_DIR / "crm.db"
-OUTREACH_DB_PATH = DATA_DIR / "outreach_queue.db"
-LOG_PATH = DATA_DIR / "crm_log.txt"
+try:
+    from sentivo_extractor.config import (
+        db_path as _cfg_db,
+        log_path as _cfg_log,
+        get_path as _cfg_get_path,
+        ensure_master_structure,
+    )
+except Exception:
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from sentivo_extractor.config import (
+        db_path as _cfg_db,
+        log_path as _cfg_log,
+        get_path as _cfg_get_path,
+        ensure_master_structure,
+    )
+
+ensure_master_structure()
+DATA_DIR = Path(_cfg_db("crm.db")).parent
+CRM_DB_PATH = Path(_cfg_db("crm.db"))
+OUTREACH_DB_PATH = Path(_cfg_db("outreach_queue.db"))
+LOG_PATH = Path(_cfg_log("crm_log.txt"))
 
 PROPOSAL_FOLDERS = [
-    Path(os.path.expanduser("~")) / "Desktop" / "proposals",
-    Path(r"D:\Sentivo Tools") / "output" / "proposals",
-    Path(r"D:\Sentivo Tools") / "outputs" / "proposals",
+    Path(_cfg_get_path("leads")),
 ]
 
 VALID_STATUSES = (
@@ -337,7 +353,8 @@ def _scan_proposal_pdfs(conn: sqlite3.Connection) -> int:
             continue
         seen_dirs.add(str(folder))
         try:
-            pdfs = list(folder.glob("proposal_*.pdf")) + list(folder.glob("*.pdf"))
+            # Nested leads/{domain}_{date}/proposal_*.pdf under master folder
+            pdfs = list(folder.rglob("proposal_*.pdf"))
         except Exception as e:
             log(f"[WARNING] Could not scan {folder}: {e}")
             continue
@@ -350,9 +367,10 @@ def _scan_proposal_pdfs(conn: sqlite3.Connection) -> int:
             if exists:
                 continue
             stem = pdf.stem
-            m = re.match(r"^proposal_(.+?)_(\d{8})", stem, re.I)
-            brand = m.group(1).replace("_", " ") if m else stem
-            domain = m.group(1).replace("_", ".") if m else ""
+            m = re.match(r"^proposal_(.+?)(?:_(\d{8}(?:_\d{6})?))?$", stem, re.I)
+            raw = m.group(1) if m else stem.replace("proposal_", "", 1)
+            brand = raw.replace("_", " ")
+            domain = raw.replace("_", ".")
             existing = _find_existing_lead(conn, "", brand, domain)
             if existing:
                 conn.execute(
