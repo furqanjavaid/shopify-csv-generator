@@ -105,8 +105,19 @@ def init_db() -> None:
                 audit_issues_json TEXT,
                 proposal_pdf_path TEXT,
                 outreach_queue_id INTEGER,
+                campaign_id INTEGER,
                 created_at TEXT,
                 last_activity_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS campaigns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                niche TEXT,
+                location TEXT,
+                slug TEXT UNIQUE,
+                created_at TEXT,
+                status TEXT DEFAULT 'active'
             );
 
             CREATE TABLE IF NOT EXISTS activity_log (
@@ -138,12 +149,27 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email);
             CREATE INDEX IF NOT EXISTS idx_leads_brand ON leads(brand_name);
+            CREATE INDEX IF NOT EXISTS idx_leads_campaign ON leads(campaign_id);
+            CREATE INDEX IF NOT EXISTS idx_leads_domain ON leads(domain);
             CREATE INDEX IF NOT EXISTS idx_activity_lead ON activity_log(lead_id);
             CREATE INDEX IF NOT EXISTS idx_notes_lead ON notes(lead_id);
             CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(due_date, is_done);
             """
         )
+        # Migrate older DBs that predate campaign_id
+        cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(leads)").fetchall()
+        }
+        if "campaign_id" not in cols:
+            conn.execute("ALTER TABLE leads ADD COLUMN campaign_id INTEGER")
         conn.commit()
+    try:
+        from sentivo_extractor.cli.lead_engine.campaign_cli import ensure_schema
+
+        ensure_schema()
+    except Exception:
+        pass
 
 
 def _emit_result(payload: dict) -> None:
@@ -262,6 +288,11 @@ def _upsert_lead_from_outreach(conn: sqlite3.Connection, row: sqlite3.Row) -> in
     inferred = _status_from_outreach(row)
     existing = _find_existing_lead(conn, email, brand, domain)
 
+    try:
+        camp_id = int(row["campaign_id"]) if row["campaign_id"] not in (None, "", 0) else None
+    except Exception:
+        camp_id = None
+
     if existing:
         lead_id = int(existing["id"])
         new_status = _prefer_status(existing["status"], inferred)
@@ -275,6 +306,7 @@ def _upsert_lead_from_outreach(conn: sqlite3.Connection, row: sqlite3.Row) -> in
                 proposal_pdf_path = COALESCE(NULLIF(?, ''), proposal_pdf_path),
                 audit_issues_json = COALESCE(NULLIF(?, ''), audit_issues_json),
                 outreach_queue_id = ?,
+                campaign_id = COALESCE(?, campaign_id),
                 status = ?,
                 last_activity_at = ?
             WHERE id = ?
@@ -287,6 +319,7 @@ def _upsert_lead_from_outreach(conn: sqlite3.Connection, row: sqlite3.Row) -> in
                 pdf,
                 json.dumps(issues, ensure_ascii=False),
                 int(row["id"]),
+                camp_id,
                 new_status,
                 _now(),
                 lead_id,
@@ -306,8 +339,8 @@ def _upsert_lead_from_outreach(conn: sqlite3.Connection, row: sqlite3.Row) -> in
         INSERT INTO leads (
             brand_name, domain, email, region, status,
             audit_issues_json, proposal_pdf_path, outreach_queue_id,
-            created_at, last_activity_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            campaign_id, created_at, last_activity_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             brand,
@@ -318,6 +351,7 @@ def _upsert_lead_from_outreach(conn: sqlite3.Connection, row: sqlite3.Row) -> in
             json.dumps(issues, ensure_ascii=False),
             pdf,
             int(row["id"]),
+            camp_id,
             row["created_at"] or _now(),
             _now(),
         ),
@@ -525,24 +559,40 @@ def get_all_leads(
     filter_status: Optional[str] = None,
     filter_region: Optional[str] = None,
     search: Optional[str] = None,
+    filter_campaign_id: Optional[Any] = None,
 ) -> list:
     init_db()
-    sql = "SELECT * FROM leads WHERE 1=1"
+    sql = (
+        "SELECT l.*, c.name AS campaign_name, c.slug AS campaign_slug "
+        "FROM leads l "
+        "LEFT JOIN campaigns c ON c.id = l.campaign_id "
+        "WHERE 1=1"
+    )
     params: list[Any] = []
     if filter_status:
-        sql += " AND lower(status) = ?"
+        sql += " AND lower(l.status) = ?"
         params.append(filter_status.lower().strip())
     if filter_region:
-        sql += " AND lower(region) = ?"
+        sql += " AND lower(l.region) = ?"
         params.append(filter_region.lower().strip())
+    if filter_campaign_id is not None and str(filter_campaign_id).strip() != "":
+        raw = str(filter_campaign_id).strip().lower()
+        if raw in ("none", "null", "uncategorized", "0"):
+            sql += " AND (l.campaign_id IS NULL OR l.campaign_id = 0)"
+        else:
+            sql += " AND l.campaign_id = ?"
+            params.append(int(filter_campaign_id))
     if search:
         q = f"%{search.strip().lower()}%"
         sql += (
-            " AND (lower(brand_name) LIKE ? OR lower(email) LIKE ? "
-            "OR lower(domain) LIKE ? OR lower(region) LIKE ?)"
+            " AND (lower(l.brand_name) LIKE ? OR lower(l.email) LIKE ? "
+            "OR lower(l.domain) LIKE ? OR lower(l.region) LIKE ? "
+            "OR lower(COALESCE(c.name, '')) LIKE ?)"
         )
-        params.extend([q, q, q, q])
-    sql += " ORDER BY datetime(COALESCE(last_activity_at, created_at)) DESC, id DESC"
+        params.extend([q, q, q, q, q])
+    sql += (
+        " ORDER BY datetime(COALESCE(l.last_activity_at, l.created_at)) DESC, l.id DESC"
+    )
 
     out = []
     with _conn() as conn:
@@ -550,23 +600,106 @@ def get_all_leads(
         for row in rows:
             d = _row_to_dict(row)
             d["audit_issues"] = _parse_issues(d.get("audit_issues_json"))
+            d["has_audit"] = _lead_has_audit(d)
             progress = _outreach_progress_for(
                 d.get("email") or "",
                 d.get("outreach_queue_id"),
             )
             d["outreach"] = progress
             d["outreach_progress"] = progress["label"]
+            if not d.get("campaign_name"):
+                d["campaign_name"] = "Uncategorized"
             out.append(d)
     return out
+
+
+def _lead_has_audit(lead: dict) -> bool:
+    """True if CRM already has audit results for this lead (no filesystem scan)."""
+    if lead.get("audit_score") is not None and str(lead.get("audit_score")).strip() != "":
+        return True
+    issues = lead.get("audit_issues")
+    if isinstance(issues, list) and len(issues) > 0:
+        return True
+    raw = lead.get("audit_issues_json")
+    if raw and str(raw).strip() not in ("", "[]", "null", "None"):
+        return True
+    return False
+
+
+def get_audit_score(lead_id: int = 0, domain: str = "") -> dict:
+    """
+    Fast audit-score lookup from crm.db only.
+    If no audit_results exist for the lead/domain, returns immediately
+    with has_audit=False (UI should show N/A and skip waiting).
+    """
+    init_db()
+    with _conn() as conn:
+        row = None
+        if lead_id:
+            row = conn.execute(
+                "SELECT * FROM leads WHERE id = ? LIMIT 1", (int(lead_id),)
+            ).fetchone()
+        if row is None and domain:
+            dom = str(domain).strip().lower().lstrip("www.")
+            if dom:
+                row = conn.execute(
+                    """
+                    SELECT * FROM leads
+                    WHERE lower(REPLACE(COALESCE(domain, ''), 'www.', '')) = ?
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (dom,),
+                ).fetchone()
+        if row is None:
+            return {
+                "ok": True,
+                "has_audit": False,
+                "score": None,
+                "id": lead_id or None,
+                "domain": domain or None,
+            }
+        d = _row_to_dict(row)
+        d["audit_issues"] = _parse_issues(d.get("audit_issues_json"))
+        has_audit = _lead_has_audit(d)
+        if not has_audit:
+            return {
+                "ok": True,
+                "has_audit": False,
+                "score": None,
+                "id": d.get("id"),
+                "domain": d.get("domain"),
+            }
+        score = d.get("audit_score")
+        try:
+            score = float(score) if score is not None and str(score).strip() != "" else None
+        except Exception:
+            score = None
+        return {
+            "ok": True,
+            "has_audit": True,
+            "score": score,
+            "id": d.get("id"),
+            "domain": d.get("domain"),
+        }
 
 
 def get_lead_detail(lead_id: int) -> Optional[dict]:
     init_db()
     with _conn() as conn:
-        row = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        row = conn.execute(
+            """
+            SELECT l.*, c.name AS campaign_name, c.slug AS campaign_slug
+            FROM leads l
+            LEFT JOIN campaigns c ON c.id = l.campaign_id
+            WHERE l.id = ?
+            """,
+            (lead_id,),
+        ).fetchone()
         if not row:
             return None
         lead = _row_to_dict(row)
+        if not lead.get("campaign_name"):
+            lead["campaign_name"] = "Uncategorized"
         lead["audit_issues"] = _parse_issues(lead.get("audit_issues_json"))
         lead["outreach"] = _outreach_progress_for(
             lead.get("email") or "",
@@ -792,6 +925,7 @@ def main() -> None:
     p_list.add_argument("--status", default="")
     p_list.add_argument("--region", default="")
     p_list.add_argument("--search", default="")
+    p_list.add_argument("--campaign-id", default="", dest="campaign_id")
 
     p_detail = sub.add_parser("detail", help="Lead detail")
     p_detail.add_argument("--id", type=int, required=True)
@@ -816,6 +950,10 @@ def main() -> None:
     p_done = sub.add_parser("reminder-done", help="Mark reminder done")
     p_done.add_argument("--id", type=int, required=True)
 
+    p_score = sub.add_parser("audit-score", help="Get audit score for a lead (fast DB check)")
+    p_score.add_argument("--id", type=int, default=0)
+    p_score.add_argument("--domain", default="")
+
     args = parser.parse_args()
     init_db()
 
@@ -828,6 +966,7 @@ def main() -> None:
                 filter_status=args.status or None,
                 filter_region=args.region or None,
                 search=args.search or None,
+                filter_campaign_id=args.campaign_id or None,
             )
             log(f"[INFO] CRM leads: {len(leads)}")
             for lead in leads:
@@ -888,6 +1027,9 @@ def main() -> None:
                 f"won_month={stats['won_this_month']} conv={stats['conversion_rate']}%"
             )
             _emit_result({"ok": True, "action": "stats", "stats": stats})
+        elif args.cmd == "audit-score":
+            result = get_audit_score(args.id or 0, args.domain or "")
+            _emit_result({"ok": True, "action": "audit-score", **result})
     except Exception as e:
         log(f"[ERROR] {e}")
         log(traceback.format_exc())

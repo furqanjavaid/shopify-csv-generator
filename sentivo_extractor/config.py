@@ -21,7 +21,7 @@ CONFIG_PATH = os.path.join(_PROJECT_ROOT, "config.json")
 DEFAULT_MASTER = r"D:\Sentivo Data"
 DEFAULT_VERSION = "1.4.0"
 
-_SUBFOLDERS = ("leads", "db", "logs", "exports", "uploads")
+_SUBFOLDERS = ("leads", "db", "logs", "exports", "uploads", "campaigns")
 
 
 def _default_config() -> dict:
@@ -102,6 +102,38 @@ def set_zoho_password(password: str) -> str:
     return cfg["zoho_app_password"]
 
 
+def get_resend_api_key() -> str:
+    """
+    Resend API key for outreach sends — env first, then project config.json,
+    then master folder config.json (D:\\Sentivo Data\\config.json).
+    """
+    key = str(os.environ.get("RESEND_API_KEY") or "").strip()
+    if key:
+        return key
+    for path in (
+        get_config_path(),
+        os.path.join(get_master_folder(), "config.json"),
+    ):
+        try:
+            if not os.path.isfile(path):
+                continue
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f) or {}
+            candidate = str(data.get("resend_api_key") or "").strip()
+            if candidate:
+                return candidate
+        except Exception:
+            continue
+    return ""
+
+
+def set_resend_api_key(api_key: str) -> str:
+    cfg = load_config()
+    cfg["resend_api_key"] = str(api_key or "").strip()
+    save_config(cfg)
+    return cfg["resend_api_key"]
+
+
 def set_master_folder(path: str) -> str:
     path = os.path.abspath(str(path or "").strip() or DEFAULT_MASTER)
     cfg = load_config()
@@ -172,6 +204,15 @@ def leads_run_folder(label: str = "run") -> str:
     folder = get_path("leads", f"run_{run_stamp()}_{safe}")
     os.makedirs(folder, exist_ok=True)
     return folder
+
+
+def campaign_folder(slug: str) -> str:
+    """Campaign root: campaigns/{slug}/ with leads/audits/proposals/outreach/."""
+    safe = re.sub(r"[^\w\-]+", "-", str(slug or "").strip().lower()).strip("-") or "campaign"
+    root = get_path("campaigns", safe)
+    for sub in ("leads", "audits", "proposals", "outreach"):
+        os.makedirs(os.path.join(root, sub), exist_ok=True)
+    return root
 
 
 def db_path(name: str) -> str:

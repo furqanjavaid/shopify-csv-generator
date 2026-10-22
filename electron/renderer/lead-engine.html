@@ -393,6 +393,59 @@
     margin: 0;
   }
 
+  .le-view-toggle {
+    display: inline-flex;
+    gap: 0;
+    margin: 0 0 14px;
+    border: 1px solid rgba(13, 27, 42, 0.12);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+
+  .le-view-toggle button {
+    border: 0;
+    background: #fff;
+    color: #4a5568;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 14px;
+    cursor: pointer;
+  }
+
+  .le-view-toggle button.active {
+    background: #0d1b2a;
+    color: #fff;
+  }
+
+  .le-campaign-box {
+    margin: 0 0 14px;
+    padding: 12px 14px;
+    border: 1px solid rgba(13, 27, 42, 0.1);
+    border-radius: 10px;
+    background: rgba(13, 27, 42, 0.02);
+  }
+
+  .le-campaign-box .le-campaign-mode {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin: 8px 0 10px;
+  }
+
+  .le-campaign-box .le-campaign-mode label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .le-campaign-clickable tbody tr {
+    cursor: pointer;
+  }
+
   .le-crm-banner {
     display: none;
     align-items: center;
@@ -784,6 +837,26 @@
           </div>
         </div>
 
+        <div class="le-campaign-box" id="le-finder-campaign-box">
+          <label class="field-label">Campaign</label>
+          <p class="card-caption" style="margin:0 0 6px">Every scrape belongs to a campaign. Create one or pick an existing campaign before finding leads.</p>
+          <div class="le-campaign-mode">
+            <label><input type="radio" name="le-campaign-mode" id="le-campaign-mode-new" value="new" checked /> New Campaign</label>
+            <label><input type="radio" name="le-campaign-mode" id="le-campaign-mode-existing" value="existing" /> Existing Campaign</label>
+          </div>
+          <div id="le-campaign-new-wrap">
+            <label class="field-label" for="le-campaign-name">Campaign name</label>
+            <input class="input" id="le-campaign-name" type="text" placeholder="e.g. Candle Stores USA Oct 2026" />
+          </div>
+          <div id="le-campaign-existing-wrap" style="display:none">
+            <label class="field-label" for="le-campaign-select">Active campaigns</label>
+            <select class="select" id="le-campaign-select">
+              <option value="">Select a campaign…</option>
+            </select>
+          </div>
+          <p class="card-caption" id="le-campaign-hint" style="margin-top:8px">Select or name a campaign to enable Find Leads.</p>
+        </div>
+
         <label class="field-label" for="le-industry">Industry / Niche</label>
         <input class="input" id="le-industry" type="text" placeholder="e.g. clothing store, pet supplies, gym equipment" />
 
@@ -794,7 +867,7 @@
         <input class="input" id="le-lead-limit" type="number" value="50" min="1" max="500" placeholder="50" />
 
         <div class="btn-row">
-          <button class="btn-primary" type="button" id="le-finder-run">Find Leads →</button>
+          <button class="btn-primary" type="button" id="le-finder-run" disabled>Find Leads →</button>
           <button class="btn-stop" type="button" id="le-finder-stop" disabled>Stop →</button>
         </div>
 
@@ -1001,7 +1074,7 @@
         <div class="le-card-header">
           <div>
             <h2 class="card-title">Outreach Engine</h2>
-            <p class="card-caption">5-email Zoho sequence — Day 1, 3, 6, 10, 15</p>
+            <p class="card-caption">5-email Resend sequence — Day 1, 3, 6, 10, 15</p>
           </div>
           <span class="le-timer-badge" id="le-outreach-timer">00:00</span>
         </div>
@@ -1092,76 +1165,115 @@
           <button class="le-btn-compact" type="button" id="le-crm-reminders-view">View due →</button>
         </div>
 
-        <div class="le-status-row" id="le-crm-stats">
-          <div class="le-stat-card">
-            <span class="le-status-label">Total Leads</span>
-            <span class="le-status-val" id="le-crm-stat-total">0</span>
+        <div class="le-view-toggle" id="le-crm-view-toggle" role="tablist">
+          <button type="button" class="active" data-crm-view="leads" id="le-crm-view-leads">All Leads</button>
+          <button type="button" data-crm-view="campaigns" id="le-crm-view-campaigns">Campaigns</button>
+        </div>
+
+        <div id="le-crm-view-leads-panel">
+          <div class="le-status-row" id="le-crm-stats">
+            <div class="le-stat-card">
+              <span class="le-status-label">Total Leads</span>
+              <span class="le-status-val" id="le-crm-stat-total">0</span>
+            </div>
+            <div class="le-stat-card">
+              <span class="le-status-label">Outreach Active</span>
+              <span class="le-status-val" id="le-crm-stat-outreach">0</span>
+            </div>
+            <div class="le-stat-card">
+              <span class="le-status-label">Replies</span>
+              <span class="le-status-val" id="le-crm-stat-replies">0</span>
+            </div>
+            <div class="le-stat-card">
+              <span class="le-status-label">Won This Month</span>
+              <span class="le-status-val" id="le-crm-stat-won">0</span>
+            </div>
+            <div class="le-stat-card">
+              <span class="le-status-label">Conversion Rate</span>
+              <span class="le-status-val" id="le-crm-stat-conv">0%</span>
+            </div>
           </div>
-          <div class="le-stat-card">
-            <span class="le-status-label">Outreach Active</span>
-            <span class="le-status-val" id="le-crm-stat-outreach">0</span>
+
+          <div class="le-crm-filters">
+            <div class="field">
+              <label class="field-label" for="le-crm-filter-campaign">Campaign</label>
+              <select class="select" id="le-crm-filter-campaign">
+                <option value="">All campaigns</option>
+                <option value="uncategorized">Uncategorized</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="le-crm-filter-status">Status</label>
+              <select class="select" id="le-crm-filter-status">
+                <option value="">All statuses</option>
+                <option value="new">New</option>
+                <option value="inbound">Inbound</option>
+                <option value="audited">Audited</option>
+                <option value="proposal_sent">Proposal Sent</option>
+                <option value="outreach_active">Outreach Active</option>
+                <option value="replied">Replied</option>
+                <option value="in_discussion">In Discussion</option>
+                <option value="won">Won</option>
+                <option value="lost">Lost</option>
+                <option value="dead">Dead</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="le-crm-filter-region">Region</label>
+              <input class="input" id="le-crm-filter-region" type="text" placeholder="UK / US / AU…" />
+            </div>
+            <div class="field" style="flex:2">
+              <label class="field-label" for="le-crm-search">Search</label>
+              <input class="input" id="le-crm-search" type="text" placeholder="Brand, email, domain…" />
+            </div>
           </div>
-          <div class="le-stat-card">
-            <span class="le-status-label">Replies</span>
-            <span class="le-status-val" id="le-crm-stat-replies">0</span>
-          </div>
-          <div class="le-stat-card">
-            <span class="le-status-label">Won This Month</span>
-            <span class="le-status-val" id="le-crm-stat-won">0</span>
-          </div>
-          <div class="le-stat-card">
-            <span class="le-status-label">Conversion Rate</span>
-            <span class="le-status-val" id="le-crm-stat-conv">0%</span>
+
+          <div class="le-crm-layout">
+            <div class="le-table-wrap">
+              <table class="le-table" id="le-crm-table">
+                <thead>
+                  <tr>
+                    <th style="width:12%">Brand</th>
+                    <th style="width:11%">Domain</th>
+                    <th style="width:12%">Email</th>
+                    <th style="width:10%">Campaign</th>
+                    <th style="width:6%">Region</th>
+                    <th style="width:6%" class="le-cell-center">Score</th>
+                    <th style="width:10%">Status</th>
+                    <th style="width:11%">Outreach</th>
+                    <th style="width:10%">Last Activity</th>
+                    <th style="width:12%">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="le-crm-tbody"></tbody>
+              </table>
+            </div>
+            <div class="empty-row le-empty" id="le-crm-empty">No leads in CRM yet. Run Outreach or Sync Pipeline.</div>
           </div>
         </div>
 
-        <div class="le-crm-filters">
-          <div class="field">
-            <label class="field-label" for="le-crm-filter-status">Status</label>
-            <select class="select" id="le-crm-filter-status">
-              <option value="">All statuses</option>
-              <option value="new">New</option>
-              <option value="inbound">Inbound</option>
-              <option value="audited">Audited</option>
-              <option value="proposal_sent">Proposal Sent</option>
-              <option value="outreach_active">Outreach Active</option>
-              <option value="replied">Replied</option>
-              <option value="in_discussion">In Discussion</option>
-              <option value="won">Won</option>
-              <option value="lost">Lost</option>
-              <option value="dead">Dead</option>
-            </select>
+        <div id="le-crm-view-campaigns-panel" style="display:none">
+          <div class="le-crm-layout">
+            <div class="le-table-wrap">
+              <table class="le-table le-campaign-clickable" id="le-crm-campaigns-table">
+                <thead>
+                  <tr>
+                    <th style="width:18%">Campaign Name</th>
+                    <th style="width:12%">Niche</th>
+                    <th style="width:12%">Location</th>
+                    <th style="width:12%">Date</th>
+                    <th style="width:8%" class="le-cell-center">Leads</th>
+                    <th style="width:10%" class="le-cell-center">Emails Sent</th>
+                    <th style="width:8%" class="le-cell-center">Replies</th>
+                    <th style="width:10%">Status</th>
+                    <th style="width:10%">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="le-crm-campaigns-tbody"></tbody>
+              </table>
+            </div>
+            <div class="empty-row le-empty" id="le-crm-campaigns-empty">No campaigns yet. Create one in Lead Finder.</div>
           </div>
-          <div class="field">
-            <label class="field-label" for="le-crm-filter-region">Region</label>
-            <input class="input" id="le-crm-filter-region" type="text" placeholder="UK / US / AU…" />
-          </div>
-          <div class="field" style="flex:2">
-            <label class="field-label" for="le-crm-search">Search</label>
-            <input class="input" id="le-crm-search" type="text" placeholder="Brand, email, domain…" />
-          </div>
-        </div>
-
-        <div class="le-crm-layout">
-          <div class="le-table-wrap">
-            <table class="le-table" id="le-crm-table">
-              <thead>
-                <tr>
-                  <th style="width:14%">Brand</th>
-                  <th style="width:12%">Domain</th>
-                  <th style="width:14%">Email</th>
-                  <th style="width:7%">Region</th>
-                  <th style="width:7%" class="le-cell-center">Score</th>
-                  <th style="width:12%">Status</th>
-                  <th style="width:12%">Outreach</th>
-                  <th style="width:12%">Last Activity</th>
-                  <th style="width:10%">Actions</th>
-                </tr>
-              </thead>
-              <tbody id="le-crm-tbody"></tbody>
-            </table>
-          </div>
-          <div class="empty-row le-empty" id="le-crm-empty">No leads in CRM yet. Run Outreach or Sync Pipeline.</div>
         </div>
       </section>
     </div>

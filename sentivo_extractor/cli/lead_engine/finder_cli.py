@@ -748,36 +748,205 @@ def _is_captcha(page):
         return False
 
 
+def _normalize_domain(url_or_domain: str) -> str:
+    raw = (url_or_domain or "").strip().lower()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "https://" + raw
+    try:
+        from urllib.parse import urlparse
+
+        host = urlparse(raw).netloc or raw
+    except Exception:
+        host = raw
+    host = host.split("@")[-1].split(":")[0].strip().lstrip("www.")
+    return host
+
+
+def _save_lead_to_campaign(lead: dict, campaign_id: int, region: str) -> dict:
+    """
+    Insert lead into CRM if domain is new. Returns
+    {saved: bool, skipped: bool, lead_id: int|None}.
+    """
+    from datetime import datetime
+
+    from sentivo_extractor.cli.lead_engine.campaign_cli import (
+        ensure_schema,
+        find_domain_campaign,
+        get_campaign,
+    )
+    from sentivo_extractor.config import db_path
+    import sqlite3
+
+    ensure_schema()
+    domain = _normalize_domain(lead.get("website") or "")
+    if not domain:
+        return {"saved": False, "skipped": True, "reason": "no_domain"}
+
+    existing = find_domain_campaign(domain)
+    if existing:
+        camp_name = existing.get("campaign_name") or "Uncategorized"
+        log(
+            f"[WARN] Domain {domain} already exists in campaign '{camp_name}' — skipped"
+        )
+        return {
+            "saved": False,
+            "skipped": True,
+            "reason": "duplicate",
+            "existing_campaign": camp_name,
+            "existing_lead_id": existing.get("lead_id"),
+        }
+
+    camp = get_campaign(int(campaign_id))
+    if not camp:
+        raise RuntimeError(f"Campaign id={campaign_id} not found.")
+
+    socials = {
+        k: lead.get(k, "")
+        for k in ("instagram", "facebook", "tiktok", "whatsapp")
+        if lead.get(k)
+    }
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = sqlite3.connect(db_path("crm.db"))
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO leads (
+                brand_name, domain, email, region, score, phone, socials,
+                status, campaign_id, created_at, last_activity_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)
+            """,
+            (
+                (lead.get("name") or domain).strip(),
+                domain,
+                (lead.get("email") or "").strip(),
+                (region or "").strip(),
+                float(lead.get("score") or 0),
+                (lead.get("phone") or "").strip(),
+                json.dumps(socials, ensure_ascii=False),
+                int(campaign_id),
+                now,
+                now,
+            ),
+        )
+        lead_id = int(cur.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO activity_log (lead_id, activity_type, description, created_at)
+            VALUES (?, 'found', ?, ?)
+            """,
+            (
+                lead_id,
+                f"Found via Lead Finder — campaign '{camp.get('name')}'",
+                now,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Also copy into campaign leads folder as a JSON sidecar if possible
+    try:
+        from sentivo_extractor.config import campaign_folder
+
+        folder = campaign_folder(camp["slug"])
+        leads_dir = os.path.join(folder, "leads")
+        os.makedirs(leads_dir, exist_ok=True)
+        safe = re.sub(r"[^\w.\-]+", "_", domain) or "lead"
+        with open(
+            os.path.join(leads_dir, f"{safe}.json"), "w", encoding="utf-8"
+        ) as f:
+            json.dump(
+                {**lead, "domain": domain, "campaign_id": campaign_id, "crm_id": lead_id},
+                f,
+                indent=2,
+                ensure_ascii=False,
+            )
+    except Exception:
+        pass
+
+    return {"saved": True, "skipped": False, "lead_id": lead_id, "domain": domain}
+
+
 # ─── Main ────────────────────────────────────────────────────────
 def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Sentivo Lead Finder")
+    parser.add_argument(
+        "--campaign-id",
+        type=int,
+        default=None,
+        help="Required campaign id (also accepted via stdin JSON campaignId)",
+    )
+    args, _unknown = parser.parse_known_args()
+
+    raw_stdin = sys.stdin.read() if not sys.stdin.isatty() else ""
     try:
-        config = json.loads(sys.stdin.read())
+        config = json.loads(raw_stdin) if raw_stdin.strip() else {}
     except Exception as e:
         log(f"[ERROR] Failed to read config: {e}")
         sys.exit(1)
 
-    industry      = config.get("industry", "").strip()
-    location      = config.get("location", "").strip()
-    max_leads     = int(config.get("maxLeads", 50))
+    industry = str(config.get("industry", "")).strip()
+    location = str(config.get("location", "")).strip()
+    max_leads = int(config.get("maxLeads", 50))
+    campaign_id = args.campaign_id or config.get("campaignId") or config.get(
+        "campaign_id"
+    )
+    try:
+        campaign_id = int(campaign_id) if campaign_id not in (None, "", 0, "0") else None
+    except Exception:
+        campaign_id = None
+
+    if not campaign_id:
+        log("[ERROR] campaign_id is required. Select or create a campaign first.")
+        sys.exit(1)
 
     if not industry or not location:
         log("[ERROR] Industry and location are required.")
         sys.exit(1)
 
     try:
-        from sentivo_extractor.config import leads_run_folder, ensure_master_structure
+        from sentivo_extractor.config import (
+            leads_run_folder,
+            ensure_master_structure,
+            campaign_folder,
+        )
+        from sentivo_extractor.cli.lead_engine.campaign_cli import (
+            ensure_schema,
+            get_campaign,
+        )
     except Exception:
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-        from sentivo_extractor.config import leads_run_folder, ensure_master_structure
+        from sentivo_extractor.config import (
+            leads_run_folder,
+            ensure_master_structure,
+            campaign_folder,
+        )
+        from sentivo_extractor.cli.lead_engine.campaign_cli import (
+            ensure_schema,
+            get_campaign,
+        )
 
     ensure_master_structure()
+    ensure_schema()
+    camp = get_campaign(int(campaign_id))
+    if not camp:
+        log(f"[ERROR] Campaign id={campaign_id} not found.")
+        sys.exit(1)
+
     safe_industry = re.sub(r"[^\w]", "_", industry)
     safe_location = re.sub(r"[^\w]", "_", location)
     output_folder = leads_run_folder(f"{safe_industry}_{safe_location}")
+    camp_root = campaign_folder(camp["slug"])
 
     log(f"[INFO] Starting Lead Finder — {industry} in {location}")
+    log(f"[INFO] Campaign: #{campaign_id} {camp['name']} ({camp['slug']})")
     log(f"[INFO] Max leads: {max_leads}")
     log(f"[INFO] Output: {output_folder}")
+    log(f"[INFO] Campaign folder: {camp_root}")
 
     session = requests.Session()
     session.headers.update({
@@ -950,26 +1119,60 @@ def main():
     # Sort by score
     leads.sort(key=lambda x: x["score"], reverse=True)
 
-    # Save CSV into this run's leads folder
+    # Domain dedupe + save into CRM under this campaign
+    saved_leads = []
+    skipped = 0
+    for lead in leads:
+        try:
+            res = _save_lead_to_campaign(lead, int(campaign_id), location)
+            if res.get("saved"):
+                lead["crm_id"] = res.get("lead_id")
+                lead["domain"] = res.get("domain") or _normalize_domain(
+                    lead.get("website") or ""
+                )
+                lead["campaign_id"] = int(campaign_id)
+                saved_leads.append(lead)
+            else:
+                skipped += 1
+        except Exception as e:
+            log(f"[WARNING] Failed to save lead {lead.get('name')}: {e}")
+            skipped += 1
+
+    # Save CSV into this run's leads folder + campaign leads folder
+    fieldnames = [
+        "name", "website", "shopify", "email",
+        "phone", "whatsapp", "instagram", "facebook",
+        "tiktok", "rating", "reviews", "score"
+    ]
     csv_path = os.path.join(output_folder, "leads.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=[
-            "name", "website", "shopify", "email",
-            "phone", "whatsapp", "instagram", "facebook",
-            "tiktok", "rating", "reviews", "score"
-        ])
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
-        writer.writerows(leads)
+        writer.writerows(saved_leads or leads)
 
-    log(f"[INFO] Total leads: {len(leads)}")
+    try:
+        camp_csv = os.path.join(camp_root, "leads", "leads.csv")
+        with open(camp_csv, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(saved_leads)
+    except Exception as e:
+        log(f"[WARNING] Could not write campaign CSV: {e}")
+
+    log(f"[INFO] Total Shopify found: {len(leads)}")
+    log(f"[INFO] Saved to campaign: {len(saved_leads)} (skipped duplicates: {skipped})")
     log(f"[INFO] Shopify detected: {shopify_count}")
     log(f"[INFO] CSV saved: {csv_path}")
     log(f"[INFO] Done.")
 
     result = {
-        "leads":         leads,
+        "leads":         saved_leads or leads,
         "shopify_count": shopify_count,
         "csv_path":      csv_path,
+        "campaign_id":   int(campaign_id),
+        "campaign_name": camp.get("name"),
+        "saved_count":   len(saved_leads),
+        "skipped_count": skipped,
     }
     print(f"<<<RESULT>>>{json.dumps(result)}", flush=True)
 

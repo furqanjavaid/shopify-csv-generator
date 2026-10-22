@@ -74,9 +74,12 @@ function writeAppConfig(cfg) {
     ).trim() || DEFAULT_MASTER_FOLDER,
     version: String(merged.version || "1.4.0"),
   };
-  // Keep optional zoho_app_password if present
+  // Keep optional secrets if present
   if (merged.zoho_app_password != null) {
     next.zoho_app_password = String(merged.zoho_app_password || "");
+  }
+  if (merged.resend_api_key != null) {
+    next.resend_api_key = String(merged.resend_api_key || "");
   }
   fs.mkdirSync(path.dirname(APP_CONFIG_PATH), { recursive: true });
   fs.writeFileSync(APP_CONFIG_PATH, JSON.stringify(next, null, 2), "utf8");
@@ -96,6 +99,10 @@ function maskZohoPassword(pw) {
   if (!s) return "";
   if (s.length <= 4) return "****";
   return "*".repeat(Math.max(4, s.length - 4)) + s.slice(-4);
+}
+
+function maskSecret(value) {
+  return maskZohoPassword(value);
 }
 
 function getMasterFolder() {
@@ -703,6 +710,72 @@ function registerIpc() {
       };
     } catch (_err) {
       return { success: false, ok: false, set: false, masked: "", password: "" };
+    }
+  });
+
+  safeHandle("settings:setResendApiKey", async (_event, payload = {}) => {
+    try {
+      const apiKey = String(
+        (payload && typeof payload === "object"
+          ? payload.apiKey || payload.resend_api_key || payload.key
+          : payload) || ""
+      ).trim();
+      if (!apiKey) {
+        return { success: false, ok: false, error: "Resend API key cannot be empty." };
+      }
+      writeAppConfig({
+        ...readAppConfig(),
+        resend_api_key: apiKey,
+      });
+      const masterCfg = path.join(getMasterFolder(), "config.json");
+      try {
+        let master = {};
+        if (fs.existsSync(masterCfg)) {
+          master = JSON.parse(fs.readFileSync(masterCfg, "utf8") || "{}") || {};
+        }
+        master.resend_api_key = apiKey;
+        master.master_folder = master.master_folder || getMasterFolder();
+        master.version = master.version || readAppConfig().version || "1.4.0";
+        fs.mkdirSync(path.dirname(masterCfg), { recursive: true });
+        fs.writeFileSync(masterCfg, JSON.stringify(master, null, 2), "utf8");
+      } catch (_err) {}
+      return {
+        success: true,
+        ok: true,
+        saved: true,
+        masked: maskSecret(apiKey),
+      };
+    } catch (err) {
+      return {
+        success: false,
+        ok: false,
+        error: err && err.message ? err.message : String(err),
+      };
+    }
+  });
+
+  safeHandle("settings:getResendApiKey", async () => {
+    try {
+      let key = "";
+      const masterCfg = path.join(getMasterFolder(), "config.json");
+      if (fs.existsSync(masterCfg)) {
+        try {
+          const cfg = JSON.parse(fs.readFileSync(masterCfg, "utf8") || "{}") || {};
+          key = String(cfg.resend_api_key || "");
+        } catch (_err) {}
+      }
+      if (!key) {
+        key = String(readAppConfig().resend_api_key || "");
+      }
+      return {
+        success: true,
+        ok: true,
+        set: Boolean(key),
+        masked: maskSecret(key),
+        apiKey: "",
+      };
+    } catch (_err) {
+      return { success: false, ok: false, set: false, masked: "", apiKey: "" };
     }
   });
 
@@ -2072,13 +2145,14 @@ function registerIpc() {
     const email = String(config.email || config.recipientEmail || "").trim();
     const proposal = String(config.proposalPdfPath || config.proposal || "").trim();
     const region = String(config.region || "").trim();
+    const campaignId = config.campaignId || config.campaign_id || "";
     const issues = Array.isArray(config.issues)
       ? config.issues.join(",")
       : String(config.issues || "").trim();
     if (!brand || !email) {
       throw new Error("Brand name and recipient email are required.");
     }
-    return spawnOutreachArgs([
+    const args = [
       "add",
       "--brand",
       brand,
@@ -2090,7 +2164,11 @@ function registerIpc() {
       issues,
       "--region",
       region,
-    ]);
+    ];
+    if (campaignId) {
+      args.push("--campaign-id", String(campaignId));
+    }
+    return spawnOutreachArgs(args);
   });
 
   ipcMain.handle("outreach:status", async () => spawnOutreachArgs(["status"]));
@@ -2354,6 +2432,17 @@ conn.close()
     if (filters.status) args.push("--status", String(filters.status));
     if (filters.region) args.push("--region", String(filters.region));
     if (filters.search) args.push("--search", String(filters.search));
+    if (
+      filters.campaignId != null &&
+      String(filters.campaignId).trim() !== ""
+    ) {
+      args.push("--campaign-id", String(filters.campaignId));
+    } else if (
+      filters.campaign_id != null &&
+      String(filters.campaign_id).trim() !== ""
+    ) {
+      args.push("--campaign-id", String(filters.campaign_id));
+    }
     return spawnCrmArgs(args);
   });
 
@@ -2414,10 +2503,149 @@ conn.close()
 
   ipcMain.handle("crm:getStats", async () => spawnCrmArgs(["stats"]));
 
+  ipcMain.handle("crm:getAuditScore", async (_event, payload = {}) => {
+    const id = Number(payload.id || 0);
+    const domain = String(payload.domain || "").trim();
+    if (!id && !domain) {
+      return { ok: true, has_audit: false, score: null };
+    }
+    const args = ["audit-score"];
+    if (id) args.push("--id", String(id));
+    if (domain) args.push("--domain", domain);
+    return spawnCrmArgs(args);
+  });
+
   ipcMain.handle("crm:start-scheduler", async () => startMasterScheduler());
 
   ipcMain.on("crm:stop-scheduler", () => {
     killJob("scheduler");
+  });
+
+  // ── Lead Engine: Campaigns
+  function campaignScriptPath() {
+    return path.join(
+      PROJECT_ROOT,
+      "sentivo_extractor",
+      "cli",
+      "lead_engine",
+      "campaign_cli.py"
+    );
+  }
+
+  function spawnCampaignArgs(args) {
+    return new Promise((resolve, reject) => {
+      const scriptPath = campaignScriptPath();
+      if (!fs.existsSync(scriptPath)) {
+        reject(new Error(`campaign_cli.py not found: ${scriptPath}`));
+        return;
+      }
+      ensurePython();
+      const env = { ...process.env };
+      env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
+      env.PYTHONUTF8 = "1";
+
+      sendToRenderer(
+        "campaign-log",
+        `[INFO] CMD: ${PYTHON_EXE} ${scriptPath} ${args.join(" ")}`
+      );
+
+      const proc = spawn(PYTHON_EXE, [scriptPath, ...args], {
+        cwd: PROJECT_ROOT,
+        env,
+        windowsHide: true,
+      });
+
+      let resultPayload = null;
+      const gate = settleWithTimeout(
+        proc,
+        PYTHON_IPC_TIMEOUT_MS,
+        "Campaign",
+        (err, value) => {
+          if (err) {
+            sendToRenderer("campaign-log", `[ERROR] ${err.message}`);
+            reject(err);
+          } else resolve(value);
+        }
+      );
+
+      const emitLines = (stream) => {
+        const rl = readline.createInterface({
+          input: stream,
+          crlfDelay: Infinity,
+        });
+        rl.on("line", (line) => {
+          const text = String(line);
+          if (text.startsWith("<<<CAMPAIGN_RESULT>>>")) {
+            try {
+              resultPayload = JSON.parse(
+                text.slice("<<<CAMPAIGN_RESULT>>>".length)
+              );
+              sendToRenderer("campaign-result", resultPayload);
+            } catch (_err) {
+              /* ignore */
+            }
+            return;
+          }
+          sendToRenderer("campaign-log", text);
+        });
+      };
+      if (proc.stdout) emitLines(proc.stdout);
+      if (proc.stderr) emitLines(proc.stderr);
+
+      proc.on("error", (err) => {
+        sendToRenderer(
+          "campaign-log",
+          `[ERROR] Failed to start Python: ${err.message}`
+        );
+        gate.finish(err);
+      });
+
+      proc.on("close", (code) => {
+        if (code && code !== 0 && !resultPayload) {
+          gate.finish(
+            new Error(`Campaign process exited with code ${code}`)
+          );
+          return;
+        }
+        gate.finish(null, resultPayload || { ok: true, code });
+      });
+    });
+  }
+
+  ipcMain.handle("campaign:create", async (_event, payload = {}) => {
+    const name = String(payload.name || "").trim();
+    const niche = String(payload.niche || "").trim();
+    const location = String(payload.location || "").trim();
+    if (!name) throw new Error("Campaign name is required.");
+    return spawnCampaignArgs([
+      "create",
+      "--name",
+      name,
+      "--niche",
+      niche,
+      "--location",
+      location,
+    ]);
+  });
+
+  ipcMain.handle("campaign:list", async (_event, payload = {}) => {
+    const args = ["list"];
+    if (payload && (payload.activeOnly || payload.active_only)) {
+      args.push("--active-only");
+    }
+    return spawnCampaignArgs(args);
+  });
+
+  ipcMain.handle("campaign:get", async (_event, payload = {}) => {
+    const id = Number(payload.id || payload);
+    if (!id) throw new Error("Campaign id is required.");
+    return spawnCampaignArgs(["get", "--id", String(id)]);
+  });
+
+  ipcMain.handle("campaign:archive", async (_event, payload = {}) => {
+    const id = Number(payload.id || payload);
+    if (!id) throw new Error("Campaign id is required.");
+    return spawnCampaignArgs(["archive", "--id", String(id)]);
   });
 
   // ── Lead Engine: Retention Monitor

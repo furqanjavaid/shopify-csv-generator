@@ -1,6 +1,6 @@
 """
 Lead Engine — Outreach Engine CLI
-5-email cold outreach sequence via Zoho SMTP + SQLite queue + APScheduler.
+5-email cold outreach sequence via Resend API + SQLite queue + APScheduler.
 
 Commands:
   add / start / status / pause / resume / process / test-smtp
@@ -10,17 +10,16 @@ Emits <<<OUTREACH_RESULT>>>{json} for Electron-friendly status/add responses.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
-import smtplib
 import sqlite3
 import sys
 import time
 import traceback
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta
-from email.mime.application import MIMEApplication
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -31,8 +30,8 @@ try:
         db_path as _cfg_db,
         log_path as _cfg_log,
         ensure_master_structure,
-        get_zoho_password as _get_zoho_password,
         get_config_path as _get_config_path,
+        get_resend_api_key as _get_resend_api_key,
     )
 except Exception:
     import sys as _sys
@@ -41,32 +40,23 @@ except Exception:
         db_path as _cfg_db,
         log_path as _cfg_log,
         ensure_master_structure,
-        get_zoho_password as _get_zoho_password,
         get_config_path as _get_config_path,
+        get_resend_api_key as _get_resend_api_key,
     )
 
 ensure_master_structure()
 
-# ── SMTP / Zoho config ───────────────────────────────────────────
-SMTP_HOST = "smtppro.zoho.com"
-SMTP_PORT = 465
-SMTP_SECURITY = "SSL"
-FROM_EMAIL = "hello@sentivo.co.uk"
-FROM_NAME = "Sentivo Limited"
-
-# Try environment variable first, then config.json (Settings UI)
-ZOHO_APP_PASSWORD = os.environ.get("ZOHO_APP_PASSWORD", "")
-if not ZOHO_APP_PASSWORD:
+# ── Resend API config ────────────────────────────────────────────
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "")
+if not RESEND_API_KEY:
     try:
         with open(_get_config_path(), encoding="utf-8") as f:
-            ZOHO_APP_PASSWORD = json.load(f).get("zoho_app_password", "") or ""
+            RESEND_API_KEY = json.load(f).get("resend_api_key", "") or ""
     except Exception:
-        ZOHO_APP_PASSWORD = ""
-if not ZOHO_APP_PASSWORD:
-    try:
-        ZOHO_APP_PASSWORD = _get_zoho_password() or ""
-    except Exception:
-        ZOHO_APP_PASSWORD = ""
+        RESEND_API_KEY = ""
+FROM_EMAIL = "hello@sentivo.co.uk"
+FROM_NAME = "Sentivo Limited"
+RESEND_API_URL = "https://api.resend.com/emails"
 
 # Sequence offsets (days from enqueue date)
 SEQUENCE_DAYS = {
@@ -84,15 +74,15 @@ LOG_PATH = Path(_cfg_log("outreach_log.txt"))
 DATA_DIR = DB_PATH.parent
 
 
-def _resolve_zoho_password() -> str:
+def _resolve_resend_api_key() -> str:
     """Fresh lookup each send — picks up Settings saves without restart."""
     try:
-        pw = _get_zoho_password()
-        if pw:
-            return pw
+        key = _get_resend_api_key()
+        if key:
+            return key
     except Exception:
         pass
-    return str(ZOHO_APP_PASSWORD or "").strip()
+    return str(RESEND_API_KEY or "").strip()
 
 
 def log(msg: str) -> None:
@@ -139,12 +129,27 @@ def init_db() -> None:
                 email_3_retries INTEGER DEFAULT 0,
                 email_4_retries INTEGER DEFAULT 0,
                 email_5_retries INTEGER DEFAULT 0,
+                campaign_id INTEGER,
                 created_at TEXT,
                 status TEXT DEFAULT 'active'
             )
             """
         )
+        cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(outreach_queue)").fetchall()
+        }
+        if "campaign_id" not in cols:
+            conn.execute(
+                "ALTER TABLE outreach_queue ADD COLUMN campaign_id INTEGER"
+            )
         conn.commit()
+    try:
+        from sentivo_extractor.cli.lead_engine.campaign_cli import ensure_schema
+
+        ensure_schema()
+    except Exception:
+        pass
 
 
 def build_email_content(email_number, brand_name, audit_issues, region):
@@ -221,40 +226,67 @@ def build_email_content(email_number, brand_name, audit_issues, region):
 
 
 def send_email(to_email, subject, body, attachment_path=None):
-    """Send via Zoho SMTP (SSL 465). Returns True on success."""
-    password = _resolve_zoho_password()
-    if not password or password in (
-        "YOUR_APP_PASSWORD_HERE",
-        "changeme",
-    ):
+    """Send via Resend HTTP API. Returns True on success."""
+    api_key = _resolve_resend_api_key()
+    if not api_key:
         raise RuntimeError(
-            "Zoho app password is not set. Add it in Settings → Zoho App Password, "
-            "or set ZOHO_APP_PASSWORD / config.json zoho_app_password."
+            "Resend API key is not set. Add it in Settings → Resend API Key, "
+            "or set RESEND_API_KEY / config.json resend_api_key."
         )
     if not to_email or "@" not in to_email:
         raise ValueError(f"Invalid recipient email: {to_email}")
 
-    msg = MIMEMultipart()
-    msg["From"] = f"{FROM_NAME} <{FROM_EMAIL}>"
-    msg["To"] = to_email
-    msg["Subject"] = subject
-    msg.attach(MIMEText(body, "plain", "utf-8"))
+    payload = {
+        "from": f"{FROM_NAME} <{FROM_EMAIL}>",
+        "to": [to_email],
+        "subject": subject,
+        "text": body,
+    }
 
     if attachment_path and os.path.isfile(attachment_path):
         with open(attachment_path, "rb") as f:
-            part = MIMEApplication(f.read(), Name=os.path.basename(attachment_path))
-        part["Content-Disposition"] = (
-            f'attachment; filename="{os.path.basename(attachment_path)}"'
-        )
-        msg.attach(part)
+            content_b64 = base64.b64encode(f.read()).decode("ascii")
+        payload["attachments"] = [
+            {
+                "filename": os.path.basename(attachment_path),
+                "content": content_b64,
+            }
+        ]
 
-    with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=45) as server:
-        server.login(FROM_EMAIL, password)
-        server.sendmail(FROM_EMAIL, [to_email], msg.as_string())
-    return True
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        RESEND_API_URL,
+        data=data,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            # Cloudflare blocks Python-urllib default UA (error 1010)
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SentivoTools/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            status = getattr(resp, "status", None) or resp.getcode()
+            body_text = resp.read().decode("utf-8", errors="replace")
+            if status in (200, 201):
+                return True
+            raise Exception(f"Resend API error {status}: {body_text}")
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace") if e.fp else ""
+        raise Exception(f"Resend API error {e.code}: {err_body or e.reason}") from e
+    except urllib.error.URLError as e:
+        raise Exception(f"Resend API request failed: {e.reason}") from e
 
 
-def add_to_queue(brand_name, recipient_email, proposal_pdf_path, audit_issues, region):
+def add_to_queue(
+    brand_name,
+    recipient_email,
+    proposal_pdf_path,
+    audit_issues,
+    region,
+    campaign_id=None,
+):
     """Add lead to SQLite queue with all 5 scheduled dates."""
     init_db()
     now = datetime.now()
@@ -263,6 +295,10 @@ def add_to_queue(brand_name, recipient_email, proposal_pdf_path, audit_issues, r
         for n, offset in SEQUENCE_DAYS.items()
     }
     issues_json = json.dumps(list(audit_issues or []), ensure_ascii=False)
+    try:
+        camp_id = int(campaign_id) if campaign_id not in (None, "", 0, "0") else None
+    except Exception:
+        camp_id = None
 
     with _conn() as conn:
         cur = conn.execute(
@@ -270,8 +306,8 @@ def add_to_queue(brand_name, recipient_email, proposal_pdf_path, audit_issues, r
             INSERT INTO outreach_queue (
                 brand_name, recipient_email, proposal_pdf_path, audit_issues_json, region,
                 email_1_date, email_2_date, email_3_date, email_4_date, email_5_date,
-                created_at, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+                campaign_id, created_at, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
             """,
             (
                 brand_name,
@@ -284,6 +320,7 @@ def add_to_queue(brand_name, recipient_email, proposal_pdf_path, audit_issues, r
                 dates[3],
                 dates[4],
                 dates[5],
+                camp_id,
                 now.strftime("%Y-%m-%d %H:%M:%S"),
             ),
         )
@@ -496,23 +533,22 @@ def resume_lead(lead_id: int) -> bool:
     return ok
 
 
-def test_smtp():
-    """Verify SMTP login (no send unless TEST_TO is set)."""
-    password = _resolve_zoho_password()
-    if not password or password in ("YOUR_APP_PASSWORD_HERE", "changeme"):
+def test_resend():
+    """Verify Resend API key is configured (no email sent)."""
+    api_key = _resolve_resend_api_key()
+    if not api_key:
         log(
-            "[ERROR] Zoho app password not set. "
-            "Add it in Settings → Zoho App Password (or config.json)."
+            "[ERROR] Resend API key not set. "
+            "Add it in Settings → Resend API Key (or config.json resend_api_key)."
         )
         return False
-    try:
-        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30) as server:
-            server.login(FROM_EMAIL, password)
-        log(f"[INFO] SMTP login OK — {SMTP_HOST}:{SMTP_PORT} as {FROM_EMAIL}")
-        return True
-    except Exception as e:
-        log(f"[ERROR] SMTP test failed: {e}")
-        return False
+    log(f"[INFO] Resend API key OK — from {FROM_NAME} <{FROM_EMAIL}>")
+    return True
+
+
+def test_smtp():
+    """Backward-compatible alias for test_resend()."""
+    return test_resend()
 
 
 def _emit_result(payload: dict) -> None:
@@ -529,10 +565,11 @@ def main() -> None:
     p_add.add_argument("--proposal", default="")
     p_add.add_argument("--issues", default="", help="Comma-separated issue titles")
     p_add.add_argument("--region", default="")
+    p_add.add_argument("--campaign-id", default="", dest="campaign_id")
 
     sub.add_parser("status", help="Print queue status")
     sub.add_parser("process", help="Process due emails once")
-    sub.add_parser("test-smtp", help="Test Zoho SMTP login")
+    sub.add_parser("test-smtp", help="Test Resend API key (legacy command name)")
 
     p_pause = sub.add_parser("pause", help="Pause a lead")
     p_pause.add_argument("--id", type=int, required=True)
@@ -547,7 +584,12 @@ def main() -> None:
         if args.cmd == "add":
             issues = [x.strip() for x in (args.issues or "").split(",") if x.strip()]
             lead_id = add_to_queue(
-                args.brand, args.email, args.proposal, issues, args.region
+                args.brand,
+                args.email,
+                args.proposal,
+                issues,
+                args.region,
+                campaign_id=args.campaign_id or None,
             )
             # Send Email 1 immediately if due (day 0)
             process_queue()
@@ -575,7 +617,7 @@ def main() -> None:
             result = process_queue()
             _emit_result({"ok": True, "action": "process", **result})
         elif args.cmd == "test-smtp":
-            ok = test_smtp()
+            ok = test_resend()
             _emit_result({"ok": ok, "action": "test-smtp"})
             if not ok:
                 sys.exit(1)

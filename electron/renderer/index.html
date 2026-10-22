@@ -1295,8 +1295,19 @@
         </section>
 
         <section class="card">
-          <h2 class="card-title">Outreach / Zoho</h2>
-          <p class="card-caption">App password for hello@sentivo.co.uk (Zoho Mail). Stored in config.json — no env var required.</p>
+          <h2 class="card-title">Outreach / Resend</h2>
+          <p class="card-caption">API key for sending outreach from hello@sentivo.co.uk via Resend. Stored in config.json.</p>
+          <label class="field-label" for="settings-resend-key">Resend API Key</label>
+          <div class="row">
+            <input class="input" id="settings-resend-key" type="password" placeholder="Paste Resend API key…" autocomplete="off" />
+            <button class="btn-primary fixed" type="button" id="settings-resend-save">Save</button>
+          </div>
+          <p class="card-caption" id="settings-resend-status" style="margin-top:8px;"></p>
+        </section>
+
+        <section class="card">
+          <h2 class="card-title">Inbound / Zoho</h2>
+          <p class="card-caption">App password for receiving mail on hello@sentivo.co.uk (Zoho Mail). Stored in config.json.</p>
           <label class="field-label" for="settings-zoho-password">Zoho App Password</label>
           <div class="row">
             <input class="input" id="settings-zoho-password" type="password" placeholder="Paste Zoho app password…" autocomplete="off" />
@@ -4322,8 +4333,8 @@
 
         api().onLeadFinderDone((payload) => {
           leStopTimer(leFinderTimer, "le-finder-timer");
-          leFinderRun.disabled = false;
           leFinderStop.disabled = true;
+          if (typeof leUpdateFinderRunEnabled === "function") leUpdateFinderRunEnabled();
           captchaBar.style.display = "none";
           const code = payload && typeof payload.code === "number" ? payload.code : -1;
           const stopped = payload && payload.stopped;
@@ -4351,13 +4362,146 @@
               renderLeadFinderTable(leLeads);
               document.getElementById("le-finder-next").disabled = leLeads.length === 0;
               document.getElementById("le-finder-export").disabled = leLeads.length === 0;
+              if (payload.result.skipped_count) {
+                appendLog(
+                  leFinderLog,
+                  `[INFO] Skipped ${payload.result.skipped_count} duplicate domain(s).`
+                );
+              }
             }
+            if (typeof leRefreshFinderCampaigns === "function") leRefreshFinderCampaigns();
           } else {
             document.getElementById("le-finder-status").textContent = "Failed";
             appendLog(leFinderLog, `[ERROR] Lead Finder exited with code ${code}.`);
           }
         });
       }
+
+      function campaignApi() {
+        const bridge = api();
+        if (bridge && bridge.campaign) return bridge.campaign;
+        if (window.electronAPI && window.electronAPI.campaign)
+          return window.electronAPI.campaign;
+        return null;
+      }
+
+      function leSuggestCampaignName() {
+        const niche = (document.getElementById("le-industry") || {}).value || "";
+        const location = (document.getElementById("le-location") || {}).value || "";
+        const now = new Date();
+        const month = now.toLocaleString("en-US", { month: "short" });
+        const year = now.getFullYear();
+        const parts = [niche.trim(), location.trim(), month, String(year)].filter(Boolean);
+        return parts.join(" ");
+      }
+
+      function leFinderCampaignMode() {
+        const existing = document.getElementById("le-campaign-mode-existing");
+        return existing && existing.checked ? "existing" : "new";
+      }
+
+      function leUpdateFinderRunEnabled() {
+        const runBtn = document.getElementById("le-finder-run");
+        const hint = document.getElementById("le-campaign-hint");
+        if (!runBtn) return;
+        const industry = (document.getElementById("le-industry") || {}).value || "";
+        const location = (document.getElementById("le-location") || {}).value || "";
+        const mode = leFinderCampaignMode();
+        let campaignOk = false;
+        if (mode === "existing") {
+          const sel = document.getElementById("le-campaign-select");
+          campaignOk = !!(sel && sel.value);
+        } else {
+          const name = (
+            (document.getElementById("le-campaign-name") || {}).value || ""
+          ).trim();
+          campaignOk = name.length > 0;
+        }
+        const ready =
+          campaignOk && industry.trim() && location.trim() && !leFinderStop.disabled;
+        // Keep disabled while running (stop enabled)
+        if (leFinderStop && !leFinderStop.disabled) {
+          runBtn.disabled = true;
+        } else {
+          runBtn.disabled = !campaignOk || !industry.trim() || !location.trim();
+        }
+        if (hint) {
+          if (!campaignOk) {
+            hint.textContent = "Select or name a campaign to enable Find Leads.";
+          } else if (!industry.trim() || !location.trim()) {
+            hint.textContent = "Enter industry and location.";
+          } else {
+            hint.textContent = "Ready to find leads for this campaign.";
+          }
+        }
+      }
+
+      async function leRefreshFinderCampaigns() {
+        const sel = document.getElementById("le-campaign-select");
+        const camp = campaignApi();
+        if (!sel || !camp || !camp.list) return;
+        const prev = sel.value;
+        try {
+          const res = await camp.list({ activeOnly: true });
+          const rows = (res && res.campaigns) || [];
+          sel.innerHTML = '<option value="">Select a campaign…</option>';
+          rows.forEach((c) => {
+            const opt = document.createElement("option");
+            opt.value = String(c.id);
+            opt.textContent = `${c.name} (${c.leads_count || 0} leads)`;
+            sel.appendChild(opt);
+          });
+          if (prev) sel.value = prev;
+        } catch (_err) {
+          /* ignore */
+        }
+        leUpdateFinderRunEnabled();
+      }
+
+      function leWireFinderCampaignUi() {
+        const modeNew = document.getElementById("le-campaign-mode-new");
+        const modeExisting = document.getElementById("le-campaign-mode-existing");
+        const newWrap = document.getElementById("le-campaign-new-wrap");
+        const existWrap = document.getElementById("le-campaign-existing-wrap");
+        const nameInput = document.getElementById("le-campaign-name");
+        const syncMode = () => {
+          const mode = leFinderCampaignMode();
+          if (newWrap) newWrap.style.display = mode === "new" ? "" : "none";
+          if (existWrap) existWrap.style.display = mode === "existing" ? "" : "none";
+          if (mode === "new" && nameInput && !nameInput.value.trim()) {
+            nameInput.placeholder = leSuggestCampaignName() || "Campaign name";
+            if (!nameInput.dataset.touched) {
+              nameInput.value = leSuggestCampaignName();
+            }
+          }
+          leUpdateFinderRunEnabled();
+        };
+        if (modeNew) modeNew.addEventListener("change", syncMode);
+        if (modeExisting) modeExisting.addEventListener("change", syncMode);
+        ["le-industry", "le-location", "le-campaign-name", "le-campaign-select"].forEach(
+          (id) => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.addEventListener("input", () => {
+              if (id === "le-campaign-name") el.dataset.touched = "1";
+              if (
+                (id === "le-industry" || id === "le-location") &&
+                nameInput &&
+                !nameInput.dataset.touched &&
+                leFinderCampaignMode() === "new"
+              ) {
+                nameInput.value = leSuggestCampaignName();
+              }
+              leUpdateFinderRunEnabled();
+            });
+            el.addEventListener("change", leUpdateFinderRunEnabled);
+          }
+        );
+        syncMode();
+        leRefreshFinderCampaigns();
+      }
+
+      leWireFinderCampaignUi();
 
       leFinderRun.addEventListener("click", async () => {
         const bridge = api();
@@ -4372,7 +4516,60 @@
           alert("Enter industry and location.");
           return;
         }
-        clearLog(leFinderLog, "[INFO] Starting Lead Finder…");
+        clearLog(leFinderLog, "[INFO] Preparing campaign…");
+        const camp = campaignApi();
+        let campaignId = null;
+        try {
+          if (leFinderCampaignMode() === "existing") {
+            campaignId = parseInt(
+              (document.getElementById("le-campaign-select") || {}).value || "",
+              10
+            );
+            if (!campaignId) {
+              alert("Select an existing campaign.");
+              leUpdateFinderRunEnabled();
+              return;
+            }
+            appendLog(leFinderLog, `[INFO] Using campaign #${campaignId}`);
+          } else {
+            let name = (
+              (document.getElementById("le-campaign-name") || {}).value || ""
+            ).trim();
+            if (!name) name = leSuggestCampaignName();
+            if (!name) {
+              alert("Enter a campaign name.");
+              return;
+            }
+            if (!camp || !camp.create) {
+              alert("Campaign bridge unavailable. Restart the app.");
+              return;
+            }
+            appendLog(leFinderLog, `[INFO] Creating campaign "${name}"…`);
+            const created = await camp.create({
+              name,
+              niche: industry,
+              location,
+            });
+            campaignId =
+              (created && created.id) ||
+              (created && created.campaign && created.campaign.id);
+            if (!campaignId) {
+              alert("Failed to create campaign.");
+              return;
+            }
+            appendLog(
+              leFinderLog,
+              `[INFO] Campaign #${campaignId} ready (${(created && created.slug) || ""}).`
+            );
+            await leRefreshFinderCampaigns();
+          }
+        } catch (err) {
+          alert(err && err.message ? err.message : String(err));
+          leUpdateFinderRunEnabled();
+          return;
+        }
+
+        appendLog(leFinderLog, "[INFO] Starting Lead Finder…");
         leLeads = [];
         leCsvPath = "";
         captchaBar.style.display = "none";
@@ -4399,11 +4596,13 @@
             industry,
             location,
             maxLeads,
+            campaignId,
+            campaign_id: campaignId,
           });
         } catch (err) {
           leStopTimer(leFinderTimer, "le-finder-timer");
-          leFinderRun.disabled = false;
           leFinderStop.disabled = true;
+          leUpdateFinderRunEnabled();
           appendLog(leFinderLog, `[ERROR] ${err && err.message ? err.message : err}`);
           document.getElementById("le-finder-status").textContent = "Failed";
         }
@@ -4413,8 +4612,8 @@
         const bridge = api();
         if (bridge && bridge.stopLeadFinder) bridge.stopLeadFinder();
         leStopTimer(leFinderTimer, "le-finder-timer");
-        leFinderRun.disabled = false;
         leFinderStop.disabled = true;
+        if (typeof leUpdateFinderRunEnabled === "function") leUpdateFinderRunEnabled();
         captchaBar.style.display = "none";
         appendLog(leFinderLog, "[WARNING] Stop requested.");
         document.getElementById("le-finder-status").textContent = "Stopped";
@@ -5255,6 +5454,88 @@
         return `<span class="le-badge le-badge-score ${cls}">${escapeHtml(String(n))}</span>`;
       }
 
+      function crmLeadHasAudit(lead) {
+        if (!lead) return false;
+        if (lead.has_audit === false) return false;
+        if (lead.has_audit === true) return true;
+        if (lead.audit_score != null && String(lead.audit_score).trim() !== "") {
+          return true;
+        }
+        const issues = lead.audit_issues;
+        if (Array.isArray(issues) && issues.length > 0) return true;
+        const raw = lead.audit_issues_json;
+        if (raw && String(raw).trim() && !["[]", "null", "None"].includes(String(raw).trim())) {
+          return true;
+        }
+        return false;
+      }
+
+      function crmWithTimeout(promise, ms, fallback) {
+        let timer;
+        return Promise.race([
+          Promise.resolve(promise).finally(() => clearTimeout(timer)),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve(fallback), ms);
+          }),
+        ]);
+      }
+
+      async function enrichCrmAuditScores(leads) {
+        const crm = crmApi();
+        const rows = Array.isArray(leads) ? leads : [];
+        await Promise.all(
+          rows.map(async (lead) => {
+            const cell = document.querySelector(
+              `td[data-crm-score-id="${lead.id}"]`
+            );
+            if (!cell) return;
+
+            // Fix 2: no audit_results in DB → N/A immediately, skip IPC
+            if (!crmLeadHasAudit(lead)) {
+              cell.innerHTML = crmScoreBadge(null);
+              cell.removeAttribute("data-crm-score-loading");
+              return;
+            }
+
+            if (lead.audit_score != null && String(lead.audit_score).trim() !== "") {
+              cell.innerHTML = crmScoreBadge(lead.audit_score);
+              cell.removeAttribute("data-crm-score-loading");
+              return;
+            }
+
+            if (!crm || !crm.getAuditScore) {
+              cell.innerHTML = crmScoreBadge(null);
+              cell.removeAttribute("data-crm-score-loading");
+              return;
+            }
+
+            cell.setAttribute("data-crm-score-loading", "1");
+            try {
+              // Fix 1: hard 3s cap — never leave score cell spinning
+              const res = await crmWithTimeout(
+                crm.getAuditScore({
+                  id: lead.id,
+                  domain: lead.domain || "",
+                }),
+                3000,
+                { timedOut: true, has_audit: false, score: null }
+              );
+              if (res && res.has_audit === false) {
+                cell.innerHTML = crmScoreBadge(null);
+              } else {
+                cell.innerHTML = crmScoreBadge(
+                  res && res.score != null ? res.score : null
+                );
+              }
+            } catch (_err) {
+              cell.innerHTML = crmScoreBadge(null);
+            } finally {
+              cell.removeAttribute("data-crm-score-loading");
+            }
+          })
+        );
+      }
+
       function crmFmtDate(raw) {
         if (!raw) return "—";
         const s = String(raw);
@@ -5348,12 +5629,20 @@
         rows.forEach((lead) => {
           const tr = document.createElement("tr");
           const status = lead.status || "new";
+          const campName = lead.campaign_name || "Uncategorized";
+          const knownScore =
+            lead.audit_score != null && String(lead.audit_score).trim() !== ""
+              ? lead.audit_score
+              : null;
+          // Instant paint: N/A if no numeric audit_score (no hang on Score column)
+          const scoreHtml = crmScoreBadge(knownScore);
           tr.innerHTML =
             `<td class="le-truncate" title="${escapeHtml(lead.brand_name || "")}">${escapeHtml(lead.brand_name || "—")}</td>` +
             `<td class="le-truncate" title="${escapeHtml(lead.domain || "")}">${escapeHtml(lead.domain || "—")}</td>` +
             `<td class="le-truncate" title="${escapeHtml(lead.email || "")}">${escapeHtml(lead.email || "—")}</td>` +
+            `<td class="le-truncate" title="${escapeHtml(campName)}">${escapeHtml(campName)}</td>` +
             `<td class="le-region">${escapeHtml(lead.region || "—")}</td>` +
-            `<td class="le-cell-center">${crmScoreBadge(lead.audit_score != null ? lead.audit_score : lead.score)}</td>` +
+            `<td class="le-cell-center" data-crm-score-id="${lead.id}">${scoreHtml}</td>` +
             `<td><span class="le-badge le-badge-status ${crmStatusClass(status)}">${escapeHtml(crmStatusLabel(status))}</span></td>` +
             `<td>${escapeHtml((lead.outreach && lead.outreach.label) || lead.outreach_progress || "0/5 emails sent")}</td>` +
             `<td>${escapeHtml(crmFmtDate(lead.last_activity_at || lead.created_at))}</td>` +
@@ -5365,6 +5654,90 @@
             `</div></td>`;
           tbody.appendChild(tr);
         });
+        // Enrich only rows that have audit data but missing numeric score
+        enrichCrmAuditScores(rows).catch(() => {});
+      }
+
+      function renderCampaignsTable(campaigns) {
+        const tbody = document.getElementById("le-crm-campaigns-tbody");
+        const empty = document.getElementById("le-crm-campaigns-empty");
+        if (!tbody) return;
+        tbody.innerHTML = "";
+        const rows = Array.isArray(campaigns) ? campaigns : [];
+        if (!rows.length) {
+          if (empty) empty.style.display = "";
+          return;
+        }
+        if (empty) empty.style.display = "none";
+        rows.forEach((c) => {
+          const tr = document.createElement("tr");
+          tr.dataset.campaignId = String(c.id);
+          const st = c.status || "active";
+          tr.innerHTML =
+            `<td class="le-truncate" title="${escapeHtml(c.name || "")}">${escapeHtml(c.name || "—")}</td>` +
+            `<td class="le-truncate">${escapeHtml(c.niche || "—")}</td>` +
+            `<td class="le-truncate">${escapeHtml(c.location || "—")}</td>` +
+            `<td>${escapeHtml(crmFmtDate(c.created_at))}</td>` +
+            `<td class="le-cell-center">${escapeHtml(String(c.leads_count != null ? c.leads_count : 0))}</td>` +
+            `<td class="le-cell-center">${escapeHtml(String(c.emails_sent != null ? c.emails_sent : 0))}</td>` +
+            `<td class="le-cell-center">${escapeHtml(String(c.replies != null ? c.replies : 0))}</td>` +
+            `<td><span class="le-badge le-badge-status ${st === "archived" ? "gray" : "green"}">${escapeHtml(crmStatusLabel(st))}</span></td>` +
+            `<td><div class="le-actions">` +
+            (st === "archived"
+              ? ""
+              : `<button class="le-btn-compact" type="button" data-campaign-archive="${c.id}">Archive</button>`) +
+            `</div></td>`;
+          tbody.appendChild(tr);
+        });
+      }
+
+      async function refreshCampaignFilterOptions() {
+        const sel = document.getElementById("le-crm-filter-campaign");
+        const camp = campaignApi();
+        if (!sel || !camp || !camp.list) return;
+        const prev = sel.value;
+        try {
+          const res = await camp.list({});
+          const rows = (res && res.campaigns) || [];
+          sel.innerHTML =
+            '<option value="">All campaigns</option>' +
+            '<option value="uncategorized">Uncategorized</option>';
+          rows.forEach((c) => {
+            const opt = document.createElement("option");
+            opt.value = String(c.id);
+            opt.textContent = c.name || `Campaign #${c.id}`;
+            sel.appendChild(opt);
+          });
+          if (prev) sel.value = prev;
+        } catch (_err) {
+          /* ignore */
+        }
+      }
+
+      async function refreshCampaignsView() {
+        const camp = campaignApi();
+        if (!camp || !camp.list) return;
+        try {
+          const res = await camp.list({});
+          renderCampaignsTable((res && res.campaigns) || []);
+        } catch (err) {
+          console.error("Campaign list failed", err);
+          renderCampaignsTable([]);
+        }
+      }
+
+      function setCrmView(view) {
+        const leadsPanel = document.getElementById("le-crm-view-leads-panel");
+        const campsPanel = document.getElementById("le-crm-view-campaigns-panel");
+        const btnLeads = document.getElementById("le-crm-view-leads");
+        const btnCamps = document.getElementById("le-crm-view-campaigns");
+        const isCamps = view === "campaigns";
+        if (leadsPanel) leadsPanel.style.display = isCamps ? "none" : "";
+        if (campsPanel) campsPanel.style.display = isCamps ? "" : "none";
+        if (btnLeads) btnLeads.classList.toggle("active", !isCamps);
+        if (btnCamps) btnCamps.classList.toggle("active", isCamps);
+        if (isCamps) refreshCampaignsView();
+        else refreshCrm(false);
       }
 
       function setLeTableLoading(wrapId, loading) {
@@ -5379,27 +5752,43 @@
         setLeTableLoading("le-crm-table", true);
         const wrap = document.querySelector("#le-crm-table")?.closest(".le-table-wrap");
         if (wrap) wrap.classList.toggle("le-table-loading", true);
+        // Never leave the table overlay spinning — clear after 3s even if IPC stalls
+        const loadingWatchdog = setTimeout(() => {
+          if (wrap) wrap.classList.toggle("le-table-loading", false);
+          setLeTableLoading("le-crm-table", false);
+        }, 3000);
         try {
+          // Sync in background so a slow pipeline sync cannot hang the score column
           if (doSync && crm.sync) {
-            try {
-              await crm.sync();
-            } catch (syncErr) {
-              console.warn("CRM sync failed", syncErr);
-            }
+            crm.sync().catch((syncErr) => console.warn("CRM sync failed", syncErr));
           }
           const filters = {
             status: (document.getElementById("le-crm-filter-status") || {}).value || "",
             region: (document.getElementById("le-crm-filter-region") || {}).value || "",
             search: (document.getElementById("le-crm-search") || {}).value || "",
+            campaignId:
+              (document.getElementById("le-crm-filter-campaign") || {}).value || "",
           };
           const [leadsResult, statsResult, remindersResult] = await Promise.all([
-            crm.getLeads(filters).catch((e) => {
-              console.error(e);
-              return { leads: [] };
-            }),
-            crm.getStats ? crm.getStats().catch(() => ({ stats: {} })) : Promise.resolve({ stats: {} }),
+            crmWithTimeout(
+              crm.getLeads(filters).catch((e) => {
+                console.error(e);
+                return { leads: [] };
+              }),
+              3000,
+              { leads: [] }
+            ),
+            crm.getStats
+              ? crmWithTimeout(crm.getStats().catch(() => ({ stats: {} })), 3000, {
+                  stats: {},
+                })
+              : Promise.resolve({ stats: {} }),
             crm.getReminders
-              ? crm.getReminders().catch(() => ({ reminders: [] }))
+              ? crmWithTimeout(
+                  crm.getReminders().catch(() => ({ reminders: [] })),
+                  3000,
+                  { reminders: [] }
+                )
               : Promise.resolve({ reminders: [] }),
           ]);
           renderCrmTable((leadsResult && leadsResult.leads) || []);
@@ -5434,7 +5823,9 @@
         } catch (err) {
           console.error("CRM refresh failed", err);
         } finally {
+          clearTimeout(loadingWatchdog);
           if (wrap) wrap.classList.toggle("le-table-loading", false);
+          setLeTableLoading("le-crm-table", false);
         }
       }
 
@@ -5528,6 +5919,7 @@
 
         const body =
           `<div class="le-crm-section"><h3>Store info</h3><div class="le-crm-meta">` +
+          `<div><span>Campaign</span><strong>${escapeHtml(lead.campaign_name || "Uncategorized")}</strong></div>` +
           `<div><span>Brand</span><strong>${escapeHtml(lead.brand_name || "—")}</strong></div>` +
           `<div><span>Domain</span><strong>${escapeHtml(lead.domain || "—")}</strong></div>` +
           `<div><span>Email</span><strong>${escapeHtml(lead.email || "—")}</strong></div>` +
@@ -5535,7 +5927,7 @@
           `<div><span>Phone</span><strong>${escapeHtml(lead.phone || "—")}</strong></div>` +
           `</div></div>` +
           `<div class="le-crm-section"><h3>Audit</h3>` +
-          `<div class="le-crm-meta"><div><span>Score</span><strong>${escapeHtml(String(lead.audit_score != null ? lead.audit_score : lead.score != null ? lead.score : "N/A"))}</strong></div></div>` +
+          `<div class="le-crm-meta"><div><span>Score</span><strong>${escapeHtml(String(lead.audit_score != null ? lead.audit_score : "N/A"))}</strong></div></div>` +
           (issues.length
             ? `<p class="card-caption" style="margin-top:8px">${escapeHtml(issues.join(" · "))}</p>`
             : `<p class="card-caption" style="margin-top:8px">No issues stored.</p>`) +
@@ -5651,16 +6043,67 @@
       });
 
       document.getElementById("le-crm-sync").addEventListener("click", () => refreshCrm(true));
-      document.getElementById("le-crm-refresh").addEventListener("click", () => refreshCrm(false));
+      document.getElementById("le-crm-refresh").addEventListener("click", () => {
+        const campsPanel = document.getElementById("le-crm-view-campaigns-panel");
+        if (campsPanel && campsPanel.style.display !== "none") refreshCampaignsView();
+        else refreshCrm(false);
+      });
 
-      ["le-crm-filter-status", "le-crm-filter-region", "le-crm-search"].forEach((id) => {
+      ["le-crm-filter-status", "le-crm-filter-region", "le-crm-search", "le-crm-filter-campaign"].forEach((id) => {
         const el = document.getElementById(id);
         if (!el) return;
-        el.addEventListener(id === "le-crm-filter-status" ? "change" : "input", () => {
+        const evt =
+          id === "le-crm-filter-status" || id === "le-crm-filter-campaign"
+            ? "change"
+            : "input";
+        el.addEventListener(evt, () => {
           clearTimeout(window.__leCrmFilterTimer);
           window.__leCrmFilterTimer = setTimeout(() => refreshCrm(false), 280);
         });
       });
+
+      const crmViewToggle = document.getElementById("le-crm-view-toggle");
+      if (crmViewToggle) {
+        crmViewToggle.addEventListener("click", (e) => {
+          const btn = e.target.closest("[data-crm-view]");
+          if (!btn) return;
+          setCrmView(btn.getAttribute("data-crm-view"));
+        });
+      }
+
+      const campsTbody = document.getElementById("le-crm-campaigns-tbody");
+      if (campsTbody) {
+        campsTbody.addEventListener("click", async (e) => {
+          const archiveBtn = e.target.closest("[data-campaign-archive]");
+          if (archiveBtn) {
+            e.stopPropagation();
+            const id = parseInt(archiveBtn.getAttribute("data-campaign-archive"), 10);
+            const camp = campaignApi();
+            if (!id || !camp || !camp.archive) return;
+            if (!confirm("Archive this campaign?")) return;
+            try {
+              await camp.archive(id);
+              await refreshCampaignsView();
+              await refreshCampaignFilterOptions();
+              if (typeof leRefreshFinderCampaigns === "function") {
+                leRefreshFinderCampaigns();
+              }
+            } catch (err) {
+              alert(err && err.message ? err.message : String(err));
+            }
+            return;
+          }
+          const tr = e.target.closest("tr[data-campaign-id]");
+          if (!tr) return;
+          const id = tr.getAttribute("data-campaign-id");
+          const filter = document.getElementById("le-crm-filter-campaign");
+          if (filter) filter.value = String(id);
+          setCrmView("leads");
+          refreshCrm(false);
+        });
+      }
+
+      refreshCampaignFilterOptions();
 
       document.getElementById("le-crm-reminders-view").addEventListener("click", async () => {
         const crm = crmApi();
@@ -6787,7 +7230,7 @@
         }
       });
 
-    // Settings — master data folder + Zoho password
+    // Settings — master data folder + Resend / Zoho secrets
     async function refreshSettingsDataFolder() {
       const bridge = api();
       const input = document.getElementById("settings-data-folder");
@@ -6814,6 +7257,24 @@
             status.textContent = "Saved (" + (res.masked || "****") + ")";
             if (input) input.placeholder = "Password saved — enter new to replace";
           } else {
+            status.textContent = "Not set — inbound mail sync may fail until saved.";
+          }
+        }
+      } catch (_err) {}
+    }
+
+    async function refreshResendApiKeyStatus() {
+      const bridge = api();
+      const status = document.getElementById("settings-resend-status");
+      const input = document.getElementById("settings-resend-key");
+      if (!bridge || !status) return;
+      try {
+        if (bridge.getResendApiKey) {
+          const res = await bridge.getResendApiKey();
+          if (res && res.set) {
+            status.textContent = "Saved (" + (res.masked || "****") + ")";
+            if (input) input.placeholder = "API key saved — enter new to replace";
+          } else {
             status.textContent = "Not set — outreach email will fail until saved.";
           }
         }
@@ -6822,6 +7283,7 @@
 
     refreshSettingsDataFolder();
     refreshZohoPasswordStatus();
+    refreshResendApiKeyStatus();
 
     document
       .getElementById("settings-browse-data-folder")
@@ -6877,6 +7339,34 @@
         }
       });
 
+    document
+      .getElementById("settings-resend-save")
+      .addEventListener("click", async () => {
+        const bridge = api();
+        const input = document.getElementById("settings-resend-key");
+        const status = document.getElementById("settings-resend-status");
+        const apiKey = (input && input.value ? input.value : "").trim();
+        if (!apiKey) {
+          alert("Enter a Resend API key first.");
+          return;
+        }
+        if (!bridge || !bridge.setResendApiKey) {
+          alert("Electron bridge unavailable. Restart the app.");
+          return;
+        }
+        try {
+          const res = await bridge.setResendApiKey(apiKey);
+          if (input) input.value = "";
+          if (status) {
+            status.textContent =
+              "Saved" + (res && res.masked ? " (" + res.masked + ")" : "");
+          }
+          alert("Saved");
+        } catch (err) {
+          alert(err && err.message ? err.message : String(err));
+        }
+      });
+
     document.getElementById("settings-save").addEventListener("click", async () => {
       const bridge = api();
       const folder = document.getElementById("settings-data-folder").value.trim();
@@ -6892,6 +7382,13 @@
           await bridge.setZohoPassword(zohoPw);
           zohoInput.value = "";
           await refreshZohoPasswordStatus();
+        }
+        const resendInput = document.getElementById("settings-resend-key");
+        const resendKey = (resendInput && resendInput.value ? resendInput.value : "").trim();
+        if (resendKey && bridge.setResendApiKey) {
+          await bridge.setResendApiKey(resendKey);
+          resendInput.value = "";
+          await refreshResendApiKeyStatus();
         }
         alert("Settings saved.\nData folder: " + folder);
       } catch (err) {

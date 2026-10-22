@@ -21,8 +21,28 @@ const crmBridge = {
   markReminderDone: (id) =>
     ipcRenderer.invoke("crm:markReminderDone", { id }),
   getStats: () => ipcRenderer.invoke("crm:getStats"),
+  getAuditScore: (payload) =>
+    ipcRenderer.invoke(
+      "crm:getAuditScore",
+      typeof payload === "object" ? payload || {} : { id: payload }
+    ),
   startScheduler: () => ipcRenderer.invoke("crm:start-scheduler"),
   stopScheduler: () => ipcRenderer.send("crm:stop-scheduler"),
+};
+
+const campaignBridge = {
+  create: (payload) => ipcRenderer.invoke("campaign:create", payload || {}),
+  list: (payload) => ipcRenderer.invoke("campaign:list", payload || {}),
+  get: (id) =>
+    ipcRenderer.invoke(
+      "campaign:get",
+      typeof id === "object" ? id : { id }
+    ),
+  archive: (id) =>
+    ipcRenderer.invoke(
+      "campaign:archive",
+      typeof id === "object" ? id : { id }
+    ),
 };
 
 const retentionBridge = {
@@ -160,6 +180,12 @@ contextBridge.exposeInMainWorld("sentivo", {
       typeof password === "string" ? { password } : password || {}
     ),
   getZohoPassword: () => ipcRenderer.invoke("settings:getZohoPassword"),
+  setResendApiKey: (apiKey) =>
+    ipcRenderer.invoke(
+      "settings:setResendApiKey",
+      typeof apiKey === "string" ? { apiKey } : apiKey || {}
+    ),
+  getResendApiKey: () => ipcRenderer.invoke("settings:getResendApiKey"),
   outreachProcess: () => ipcRenderer.invoke("outreach:process"),
   outreachPause: (id) => ipcRenderer.invoke("outreach:pause", { id }),
   outreachResume: (id) => ipcRenderer.invoke("outreach:resume", { id }),
@@ -183,6 +209,13 @@ contextBridge.exposeInMainWorld("sentivo", {
   crmGetStats: () => crmBridge.getStats(),
   onCrmLog: (cb) => subscribe("crm-log", cb),
   onCrmResult: (cb) => subscribe("crm-result", cb),
+  campaign: campaignBridge,
+  campaignCreate: (payload) => campaignBridge.create(payload),
+  campaignList: (payload) => campaignBridge.list(payload),
+  campaignGet: (id) => campaignBridge.get(id),
+  campaignArchive: (id) => campaignBridge.archive(id),
+  onCampaignLog: (cb) => subscribe("campaign-log", cb),
+  onCampaignResult: (cb) => subscribe("campaign-result", cb),
   retention: retentionBridge,
   onRetentionLog: (cb) => subscribe("retention-log", cb),
   onRetentionResult: (cb) => subscribe("retention-result", cb),
@@ -208,6 +241,7 @@ contextBridge.exposeInMainWorld("sentivo", {
 
 contextBridge.exposeInMainWorld("electronAPI", {
   crm: crmBridge,
+  campaign: campaignBridge,
   retention: retentionBridge,
   inbound: inboundBridge,
 });
