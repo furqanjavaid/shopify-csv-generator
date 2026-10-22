@@ -556,6 +556,24 @@ def clean_utm(url):
 
 
 # ─── Google Maps Scraper ─────────────────────────────────────────
+def _click_maps_card(element, label: str = "card") -> bool:
+    """
+    Click a Google Maps listing card.
+    Image overlays often intercept pointer events — use force=True,
+    then fall back to a JS click. 5s timeout; skip card on failure.
+    """
+    try:
+        element.click(force=True, timeout=5000)
+        return True
+    except Exception:
+        try:
+            element.evaluate("el => el.click()")
+            return True
+        except Exception:
+            log(f"[WARNING] Skipping {label} — click intercepted / timed out")
+            return False
+
+
 def scrape_google_maps(industry, location, max_results, page):
     """
     Uses Playwright (headless=False) to scrape Google Maps.
@@ -622,8 +640,9 @@ def scrape_google_maps(industry, location, max_results, page):
                 continue
             seen.add(name)
 
-            # Click to get details
-            card.click()
+            # Click to get details (force + JS fallback; skip on failure)
+            if not _click_maps_card(card, label=f"card {idx} ({name[:40]})"):
+                continue
             time.sleep(3)
 
             # Wait for detail panel
