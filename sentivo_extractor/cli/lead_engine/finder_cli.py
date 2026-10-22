@@ -43,42 +43,187 @@ def is_shopify(html_text):
 
 
 # ─── Email Extraction ────────────────────────────────────────────
-def extract_email(html_text):
-    """Extract email from HTML — tries raw text, parsed text, 
-    mailto links, and JSON-LD."""
+SKIP_DOMAINS = {
+    "mpthemes.net",
+    "shopify.com",
+    "myshopify.com",
+    "klaviyo.com",
+    "mailchimp.com",
+    "omnisend.com",
+    "gorgias.com",
+    "zendesk.com",
+    "freshdesk.com",
+    "tidio.com",
+    "privy.com",
+    "yotpo.com",
+    "stamped.io",
+    "recharge.com",
+    "bold.co",
+    "pagefly.io",
+    "sentry.io",
+    "example.com",
+    "schema.org",
+    "w3.org",
+    "jquery.com",
+    "google.com",
+    "googletagmanager.com",
+    "facebook.com",
+    "apple.com",
+    "amazon.com",
+    "cloudflare.com",
+}
+
+GENERIC_EMAIL_DOMAINS = {
+    "gmail.com",
+    "googlemail.com",
+    "yahoo.com",
+    "yahoo.co.uk",
+    "hotmail.com",
+    "hotmail.co.uk",
+    "outlook.com",
+    "live.com",
+    "icloud.com",
+    "me.com",
+    "aol.com",
+    "protonmail.com",
+    "proton.me",
+    "gmx.com",
+    "mail.com",
+}
+
+# B2B outreach preference within own-domain emails
+OWN_DOMAIN_LOCAL_PRIORITY = (
+    "partnerships",
+    "partnership",
+    "marketing",
+    "pr",
+    "bd",
+    "business",
+    "collab",
+    "collaborations",
+    "hello",
+    "contact",
+    "info",
+    "enquiries",
+    "enquiry",
+    "support",
+    "sales",
+)
+
+
+def store_base_domain(store_url: str) -> str:
+    """Extract registrable-ish host from store URL (e.g. glamtouch.co.uk)."""
+    if not store_url:
+        return ""
+    raw = str(store_url).strip().lower()
+    if "://" not in raw:
+        raw = "https://" + raw
+    try:
+        from urllib.parse import urlparse
+
+        host = urlparse(raw).netloc or ""
+    except Exception:
+        host = raw.split("/")[0]
+    host = host.split("@")[-1].split(":")[0].strip().lstrip("www.")
+    return host
+
+
+def email_domain(email: str) -> str:
+    if not email or "@" not in email:
+        return ""
+    return email.rsplit("@", 1)[-1].strip().lower()
+
+
+def _is_skip_domain(domain: str) -> bool:
+    domain = (domain or "").lower().lstrip(".")
+    if not domain:
+        return True
+    for skip in SKIP_DOMAINS:
+        if domain == skip or domain.endswith("." + skip):
+            return True
+    return False
+
+
+def _matches_store_domain(email_dom: str, store_dom: str) -> bool:
+    """True if email is on the store's own domain (incl. subdomains)."""
+    email_dom = (email_dom or "").lower()
+    store_dom = (store_dom or "").lower()
+    if not email_dom or not store_dom:
+        return False
+    return email_dom == store_dom or email_dom.endswith("." + store_dom)
+
+
+def _local_part_rank(email: str) -> int:
+    local = email.split("@", 1)[0].lower().split("+", 1)[0]
+    try:
+        return OWN_DOMAIN_LOCAL_PRIORITY.index(local)
+    except ValueError:
+        return 100
+
+
+def pick_best_email(candidates, store_url: str = "") -> str:
+    """
+    Priority:
+      1) Own-domain emails (partnerships/marketing/pr > hello/contact/info > other)
+      2) Generic freemail (gmail/yahoo/…) only if no own-domain found
+      3) Never platform / tool domains in SKIP_DOMAINS
+    """
+    store_dom = store_base_domain(store_url)
+    seen = set()
+    cleaned = []
+    for raw in candidates or []:
+        e = str(raw or "").strip().lower()
+        if not e or e in seen:
+            continue
+        if (
+            e.endswith((".png", ".jpg", ".jpeg", ".gif", ".css", ".js", ".svg", ".webp"))
+            or "%" in e
+            or len(e) >= 80
+            or "@" not in e
+        ):
+            continue
+        dom = email_domain(e)
+        if _is_skip_domain(dom):
+            continue
+        seen.add(e)
+        cleaned.append(e)
+
+    if not cleaned:
+        return ""
+
+    own = [e for e in cleaned if _matches_store_domain(email_domain(e), store_dom)]
+    if own:
+        own.sort(key=_local_part_rank)
+        return own[0]
+
+    # No own-domain → freemail fallback only (never leftover platform-adjacent hosts)
+    generic = [e for e in cleaned if email_domain(e) in GENERIC_EMAIL_DOMAINS]
+    if generic:
+        return generic[0]
+
+    return ""
+
+
+def extract_email(html_text, store_url: str = ""):
+    """Extract best email from HTML — own-domain first, skip third-party tools."""
     import json as _json
-
-    blocked = {
-        "@sentry.io", "@example.com", "@schema.org",
-        "@w3.org", "@jquery.com", "@google.com",
-        "@googletagmanager", "@facebook.com", "@apple.com",
-        "@amazon.com", "@cloudflare.com"
-    }
-
-    def is_clean(e):
-        return (
-            not any(b in e.lower() for b in blocked)
-            and not e.endswith(".png")
-            and not e.endswith(".jpg")
-            and not e.endswith(".css")
-            and not e.endswith(".js")
-            and "%" not in e
-            and len(e) < 80
-        )
 
     email_pattern = re.compile(
         r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}"
     )
+    found = []
 
-    # Method 1: mailto: href links (most reliable)
+    def _add(e):
+        if e:
+            found.append(str(e).strip())
+
+    # Method 1: mailto: href links
     try:
         soup = BeautifulSoup(html_text, "html.parser")
         for a in soup.find_all("a", href=True):
             href = a["href"]
             if href.startswith("mailto:"):
-                email = href[7:].split("?")[0].strip()
-                if email and is_clean(email):
-                    return email
+                _add(href[7:].split("?")[0].strip())
     except Exception:
         pass
 
@@ -88,39 +233,34 @@ def extract_email(html_text):
         for script in soup.find_all("script", type="application/ld+json"):
             try:
                 data = _json.loads(script.string or "")
-                # Handle both dict and list
                 items = data if isinstance(data, list) else [data]
                 for item in items:
                     if isinstance(item, dict):
-                        email = item.get("email", "")
-                        if email and is_clean(email):
-                            return email
-                        # Check nested contactPoint
+                        _add(item.get("email", ""))
                         cp = item.get("contactPoint", {})
                         if isinstance(cp, dict):
-                            email = cp.get("email", "")
-                            if email and is_clean(email):
-                                return email
+                            _add(cp.get("email", ""))
+                        elif isinstance(cp, list):
+                            for point in cp:
+                                if isinstance(point, dict):
+                                    _add(point.get("email", ""))
             except Exception:
                 continue
     except Exception:
         pass
 
-    # Method 3: Plain text from BeautifulSoup (catches emails in plain text)
+    # Method 3: Plain text
     try:
         soup = BeautifulSoup(html_text, "html.parser")
         plain_text = soup.get_text(separator=" ")
-        emails = email_pattern.findall(plain_text)
-        clean = [e for e in emails if is_clean(e)]
-        if clean:
-            return clean[0]
+        found.extend(email_pattern.findall(plain_text))
     except Exception:
         pass
 
-    # Method 4: Raw regex on full HTML (fallback)
-    emails = email_pattern.findall(html_text)
-    clean = [e for e in emails if is_clean(e)]
-    return clean[0] if clean else ""
+    # Method 4: Raw HTML regex
+    found.extend(email_pattern.findall(html_text or ""))
+
+    return pick_best_email(found, store_url=store_url)
 
 
 def get_contact_email(base_url, session):
@@ -131,7 +271,7 @@ def get_contact_email(base_url, session):
                 timeout=8
             )
             if r.status_code == 200:
-                email = extract_email(r.text)
+                email = extract_email(r.text, store_url=base_url)
                 if email:
                     return email
         except Exception:
@@ -211,7 +351,7 @@ def deep_scrape_contact(base_url, session):
             html = r.text
 
             if not result["email"]:
-                result["email"] = extract_email(html)
+                result["email"] = extract_email(html, store_url=base_url)
 
             if not result["phone"]:
                 result["phone"] = extract_phone_from_html(html)
@@ -587,9 +727,14 @@ def main():
                 if r.status_code == 200:
                     has_site = True
                     shopify  = is_shopify(r.text)
-                    email    = extract_email(r.text)
-                    if not email:
-                        email = get_contact_email(website, session)
+                    # Collect homepage + contact emails, then pick best by domain priority
+                    email = pick_best_email(
+                        [
+                            extract_email(r.text, store_url=website),
+                            get_contact_email(website, session),
+                        ],
+                        store_url=website,
+                    )
                     if shopify:
                         shopify_count += 1
                         log(f"[INFO] ✓ Shopify found ({shopify_count}/{max_leads}): {name}")
@@ -616,11 +761,18 @@ def main():
                             except Exception:
                                 pass
 
-                        # Pass 3 — deep contact page scrape if email or phone missing
+                        # Pass 3 — deep contact scrape if phone missing, or to upgrade email
                         if not email or not phone:
                             log(f"[INFO]   → Running deep contact scrape...")
                             deep = deep_scrape_contact(website, session)
-                            if not email and deep["email"]:
+                            upgraded = pick_best_email(
+                                [email, deep.get("email", "")],
+                                store_url=website,
+                            )
+                            if upgraded and upgraded != email:
+                                email = upgraded
+                                log(f"[INFO]   → Email from contact page: {email}")
+                            elif not email and deep.get("email"):
                                 email = deep["email"]
                                 log(f"[INFO]   → Email from contact page: {email}")
                             if not phone and deep["phone"]:
