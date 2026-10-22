@@ -309,9 +309,11 @@
 
   .le-badge-status {
     color: #fff;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    max-width: none;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .le-badge-status.green { background: #2E7D32; }
@@ -355,6 +357,7 @@
     gap: 6px;
     align-items: center;
     white-space: nowrap;
+    flex-wrap: nowrap;
   }
 
   .le-btn-compact {
@@ -369,6 +372,45 @@
     border-radius: 6px;
     cursor: pointer;
     line-height: 1.2;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  /* CRM leads table — fixed mins + horizontal scroll */
+  .le-crm-layout .le-table-wrap {
+    overflow-x: auto;
+    overflow-y: auto;
+  }
+
+  #le-crm-table {
+    width: 100%;
+    min-width: 1100px;
+    table-layout: fixed;
+  }
+
+  #le-crm-table col.le-crm-col-brand { width: 160px; min-width: 160px; }
+  #le-crm-table col.le-crm-col-email { width: 160px; min-width: 160px; }
+  #le-crm-table col.le-crm-col-campaign { width: 120px; min-width: 120px; }
+  #le-crm-table col.le-crm-col-platform { width: 110px; min-width: 110px; }
+  #le-crm-table col.le-crm-col-region { width: 70px; min-width: 70px; }
+  #le-crm-table col.le-crm-col-score { width: 70px; min-width: 70px; }
+  #le-crm-table col.le-crm-col-status { width: 130px; min-width: 130px; }
+  #le-crm-table col.le-crm-col-outreach { width: 110px; min-width: 110px; }
+  #le-crm-table col.le-crm-col-activity { width: 100px; min-width: 100px; }
+  #le-crm-table col.le-crm-col-actions { width: 140px; min-width: 140px; }
+
+  #le-crm-table th {
+    white-space: nowrap;
+  }
+
+  #le-crm-table td.le-crm-status-cell,
+  #le-crm-table td.le-crm-actions-cell {
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  #le-crm-table td.le-crm-actions-cell .le-actions {
+    overflow: visible;
   }
 
   .le-btn-compact:hover {
@@ -1268,19 +1310,30 @@
           <div class="le-crm-layout">
             <div class="le-table-wrap">
               <table class="le-table" id="le-crm-table">
+                <colgroup>
+                  <col class="le-crm-col-brand" />
+                  <col class="le-crm-col-email" />
+                  <col class="le-crm-col-campaign" />
+                  <col class="le-crm-col-platform" />
+                  <col class="le-crm-col-region" />
+                  <col class="le-crm-col-score" />
+                  <col class="le-crm-col-status" />
+                  <col class="le-crm-col-outreach" />
+                  <col class="le-crm-col-activity" />
+                  <col class="le-crm-col-actions" />
+                </colgroup>
                 <thead>
                   <tr>
-                    <th style="width:11%">Brand</th>
-                    <th style="width:10%">Domain</th>
-                    <th style="width:11%">Email</th>
-                    <th style="width:9%">Campaign</th>
-                    <th style="width:9%">Platform</th>
-                    <th style="width:5%">Region</th>
-                    <th style="width:5%" class="le-cell-center">Score</th>
-                    <th style="width:9%">Status</th>
-                    <th style="width:10%">Outreach</th>
-                    <th style="width:9%">Last Activity</th>
-                    <th style="width:12%">Actions</th>
+                    <th>Brand</th>
+                    <th>Email</th>
+                    <th>Campaign</th>
+                    <th>Platform</th>
+                    <th>Region</th>
+                    <th class="le-cell-center">Score</th>
+                    <th>Status</th>
+                    <th>Outreach</th>
+                    <th>Activity</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody id="le-crm-tbody"></tbody>

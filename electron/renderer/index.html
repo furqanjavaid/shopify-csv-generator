@@ -5888,22 +5888,22 @@
           // Instant paint: N/A if no numeric audit_score (no hang on Score column)
           const scoreHtml = crmScoreBadge(knownScore);
           const platform = lead.platform || "unknown";
+          const brand = lead.brand_name || "—";
+          const email = lead.email || "—";
           tr.innerHTML =
-            `<td class="le-truncate" title="${escapeHtml(lead.brand_name || "")}">${escapeHtml(lead.brand_name || "—")}</td>` +
-            `<td class="le-truncate" title="${escapeHtml(lead.domain || "")}">${escapeHtml(lead.domain || "—")}</td>` +
-            `<td class="le-truncate" title="${escapeHtml(lead.email || "")}">${escapeHtml(lead.email || "—")}</td>` +
+            `<td class="le-truncate" title="${escapeHtml(brand)}">${escapeHtml(brand)}</td>` +
+            `<td class="le-truncate" title="${escapeHtml(email)}">${escapeHtml(email)}</td>` +
             `<td class="le-truncate" title="${escapeHtml(campName)}">${escapeHtml(campName)}</td>` +
             `<td class="le-cell-center">${lePlatformBadgeHtml(platform)}</td>` +
             `<td class="le-region">${escapeHtml(lead.region || "—")}</td>` +
             `<td class="le-cell-center" data-crm-score-id="${lead.id}">${scoreHtml}</td>` +
-            `<td><span class="le-badge le-badge-status ${crmStatusClass(status)}">${escapeHtml(crmStatusLabel(status))}</span></td>` +
+            `<td class="le-crm-status-cell"><span class="le-badge le-badge-status ${crmStatusClass(status)}">${escapeHtml(crmStatusLabel(status))}</span></td>` +
             `<td>${escapeHtml((lead.outreach && lead.outreach.label) || lead.outreach_progress || "0/5 emails sent")}</td>` +
             `<td>${escapeHtml(crmFmtDate(lead.last_activity_at || lead.created_at))}</td>` +
-            `<td><div class="le-actions">` +
+            `<td class="le-crm-actions-cell"><div class="le-actions">` +
             `<button class="le-btn-compact" type="button" data-crm-view="${lead.id}">View</button>` +
             `<button class="le-btn-compact" type="button" data-crm-note="${lead.id}">Note</button>` +
             `<button class="le-btn-compact" type="button" data-crm-reply="${lead.id}">Reply</button>` +
-            `<button class="le-btn-compact" type="button" data-crm-status="${lead.id}">Status</button>` +
             `</div></td>`;
           tbody.appendChild(tr);
         });
