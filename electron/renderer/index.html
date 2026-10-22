@@ -1348,12 +1348,22 @@
         }
         return;
       }
+
       document.querySelectorAll(".page").forEach((el) => {
         el.classList.toggle("active", el.id === "page-" + pageId);
       });
       document.querySelectorAll(".nav-item").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.page === pageId);
       });
+
+      // Sidebar "Lead Engine" → open Step 1 Lead Finder
+      if (pageId === "leads") {
+        if (typeof window.__leOpenFinder === "function") {
+          window.__leOpenFinder();
+        } else {
+          window.__leOpenFinderPending = true;
+        }
+      }
     }
 
     document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -4027,6 +4037,22 @@
         document.querySelectorAll(".le-panel").forEach((panel) => {
           panel.classList.toggle("active", panel.id === "le-panel-" + stepId);
         });
+      }
+
+      window.__leOpenFinder = function openFinderFromNav() {
+        const finderBtn = document.querySelector('[data-le-step="finder"]');
+        if (finderBtn) finderBtn.disabled = false;
+        leShowStep("finder");
+        const host = document.getElementById("page-leads");
+        if (host) host.scrollTop = 0;
+        window.scrollTo(0, 0);
+        const main = document.querySelector("main.content") || document.querySelector("main");
+        if (main) main.scrollTop = 0;
+      };
+
+      if (window.__leOpenFinderPending) {
+        window.__leOpenFinderPending = false;
+        window.__leOpenFinder();
       }
 
       document.querySelectorAll(".le-tab-btn").forEach((btn) => {
