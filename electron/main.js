@@ -628,7 +628,84 @@ function createWindow() {
   });
 }
 
+function safeHandle(channel, handler) {
+  try {
+    ipcMain.removeHandler(channel);
+  } catch (_err) {}
+  ipcMain.handle(channel, handler);
+}
+
 function registerIpc() {
+  // Zoho password — register first (reload-safe) so Settings always works
+  safeHandle("settings:setZohoPassword", async (_event, payload = {}) => {
+    try {
+      const password = String(
+        (payload && typeof payload === "object"
+          ? payload.password || payload.zoho_app_password
+          : payload) || ""
+      ).trim();
+      if (!password) {
+        return { success: false, ok: false, error: "Zoho app password cannot be empty." };
+      }
+      // Write to project config + master folder config (D:\Sentivo Data\config.json)
+      writeAppConfig({
+        ...readAppConfig(),
+        zoho_app_password: password,
+      });
+      const masterCfg = path.join(getMasterFolder(), "config.json");
+      try {
+        let master = {};
+        if (fs.existsSync(masterCfg)) {
+          master = JSON.parse(fs.readFileSync(masterCfg, "utf8") || "{}") || {};
+        }
+        master.zoho_app_password = password;
+        master.master_folder = master.master_folder || getMasterFolder();
+        master.version = master.version || readAppConfig().version || "1.4.0";
+        fs.mkdirSync(path.dirname(masterCfg), { recursive: true });
+        fs.writeFileSync(masterCfg, JSON.stringify(master, null, 2), "utf8");
+      } catch (_err) {}
+      return {
+        success: true,
+        ok: true,
+        saved: true,
+        masked: maskZohoPassword(password),
+      };
+    } catch (err) {
+      return {
+        success: false,
+        ok: false,
+        error: err && err.message ? err.message : String(err),
+      };
+    }
+  });
+
+  safeHandle("settings:getZohoPassword", async () => {
+    try {
+      // Prefer master folder config, fall back to project config
+      let pw = "";
+      const masterCfg = path.join(getMasterFolder(), "config.json");
+      if (fs.existsSync(masterCfg)) {
+        try {
+          const cfg = JSON.parse(fs.readFileSync(masterCfg, "utf8") || "{}") || {};
+          pw = String(cfg.zoho_app_password || "");
+        } catch (_err) {}
+      }
+      if (!pw) {
+        pw = String(readAppConfig().zoho_app_password || "");
+      }
+      return {
+        success: true,
+        ok: true,
+        set: Boolean(pw),
+        masked: maskZohoPassword(pw),
+        // Raw only for internal sync — UI uses masked; keep empty for security in UI
+        password: "",
+      };
+    } catch (_err) {
+      return { success: false, ok: false, set: false, masked: "", password: "" };
+    }
+  });
+
   ipcMain.handle("browse-folder", async () => {
     const result = await dialog.showOpenDialog(mainWindow || undefined, {
       properties: ["openDirectory", "createDirectory"],
@@ -2157,37 +2234,6 @@ conn.close()
 
   ipcMain.handle("config:bootstrap", async () => {
     return { ok: true, ...bootstrapMasterDataFolder() };
-  });
-
-  ipcMain.handle("settings:setZohoPassword", async (_event, payload = {}) => {
-    const password = String(
-      (payload && (payload.password || payload.zoho_app_password)) ||
-        (typeof payload === "string" ? payload : "") ||
-        ""
-    ).trim();
-    if (!password) {
-      throw new Error("Zoho app password cannot be empty.");
-    }
-    writeAppConfig({
-      ...readAppConfig(),
-      zoho_app_password: password,
-    });
-    return {
-      ok: true,
-      saved: true,
-      masked: maskZohoPassword(password),
-    };
-  });
-
-  ipcMain.handle("settings:getZohoPassword", async () => {
-    const cfg = readAppConfig();
-    const pw = String(cfg.zoho_app_password || "");
-    return {
-      ok: true,
-      set: Boolean(pw),
-      masked: maskZohoPassword(pw),
-      // Never return the raw password to the renderer
-    };
   });
 
   ipcMain.handle("outreach:pause", async (_event, payload = {}) => {

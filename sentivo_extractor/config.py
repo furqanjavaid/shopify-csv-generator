@@ -72,17 +72,27 @@ def get_master_folder() -> str:
 
 def get_zoho_password() -> str:
     """
-    Zoho SMTP app password — env ZOHO_APP_PASSWORD first, then config.json.
+    Zoho SMTP app password — env first, then project config.json,
+    then master folder config.json (D:\\Sentivo Data\\config.json).
     """
     pw = str(os.environ.get("ZOHO_APP_PASSWORD") or "").strip()
     if pw:
         return pw
-    try:
-        with open(get_config_path(), "r", encoding="utf-8") as f:
-            data = json.load(f) or {}
-        return str(data.get("zoho_app_password") or "").strip()
-    except Exception:
-        return ""
+    for path in (
+        get_config_path(),
+        os.path.join(get_master_folder(), "config.json"),
+    ):
+        try:
+            if not os.path.isfile(path):
+                continue
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f) or {}
+            candidate = str(data.get("zoho_app_password") or "").strip()
+            if candidate:
+                return candidate
+        except Exception:
+            continue
+    return ""
 
 
 def set_zoho_password(password: str) -> str:
