@@ -48,7 +48,7 @@ except Exception:
 ensure_master_structure()
 
 # ── SMTP / Zoho config ───────────────────────────────────────────
-SMTP_HOST = "smtp.zoho.eu"
+SMTP_HOST = "smtppro.zoho.com"
 SMTP_PORT = 465
 SMTP_SECURITY = "SSL"
 FROM_EMAIL = "hello@sentivo.co.uk"
