@@ -452,6 +452,7 @@ def detect_theme(html: str) -> str:
 
 
 def check_seo(html: str, issues: list) -> None:
+    """Meta title / description length checks. H1, OG, schema, robots handled by check_homepage_deep."""
     soup = BeautifulSoup(html, "html.parser")
     title = (soup.title.string or "").strip() if soup.title else ""
     if not title:
@@ -490,25 +491,344 @@ def check_seo(html: str, issues: list) -> None:
     else:
         log("[INFO] SEO: meta description [OK]")
 
-    if not soup.find("h1"):
+
+def _same_host(url_a: str, url_b: str) -> bool:
+    a = urlparse(url_a).netloc.lower().lstrip("www.")
+    b = urlparse(url_b).netloc.lower().lstrip("www.")
+    return bool(a) and a == b
+
+
+def check_homepage_deep(page, session: requests.Session, base_url: str, issues: list) -> None:
+    """
+    Playwright page.evaluate checks + HEAD requests for broken internal links.
+    Covers: H1 quality, image alt, lazy loading, schema, OG tags, robots, broken links.
+    """
+    log("[INFO] Running homepage deep SEO / technical checks…")
+    try:
+        data = page.evaluate(
+            """() => {
+                const h1s = Array.from(document.querySelectorAll('h1'));
+                const h1Info = h1s.map(h => {
+                    const text = (h.innerText || h.textContent || '').trim();
+                    const hasSvg = !!h.querySelector('svg');
+                    return { text, hasSvg, empty: !text };
+                });
+
+                const imgs = Array.from(document.querySelectorAll('img'));
+                const totalImages = imgs.length;
+                const missingAlt = imgs.filter(img => {
+                    const alt = img.getAttribute('alt');
+                    return alt === null || alt === undefined;
+                }).length;
+                // Below-fold = skip first 3 (above the fold)
+                const belowFold = imgs.slice(3);
+                const noLazy = belowFold.filter(img => {
+                    const loading = (img.getAttribute('loading') || '').toLowerCase();
+                    return loading !== 'lazy';
+                }).length;
+
+                const getOg = (prop) => {
+                    const el = document.querySelector(`meta[property="${prop}"]`)
+                        || document.querySelector(`meta[property="${prop.toLowerCase()}"]`);
+                    return el ? (el.getAttribute('content') || '').trim() : '';
+                };
+                const og = {
+                    title: getOg('og:title'),
+                    description: getOg('og:description'),
+                    image: getOg('og:image'),
+                    type: getOg('og:type'),
+                };
+                const pageTitle = (document.title || '').trim();
+
+                const schemaTypes = [];
+                const scripts = document.querySelectorAll('script[type="application/ld+json"]');
+                scripts.forEach(s => {
+                    try {
+                        const raw = JSON.parse(s.textContent || '{}');
+                        const nodes = Array.isArray(raw) ? raw : [raw];
+                        nodes.forEach(node => {
+                            if (!node) return;
+                            if (node['@graph'] && Array.isArray(node['@graph'])) {
+                                node['@graph'].forEach(g => {
+                                    if (g && g['@type']) schemaTypes.push(g['@type']);
+                                });
+                            }
+                            if (node['@type']) schemaTypes.push(node['@type']);
+                        });
+                    } catch (e) {}
+                });
+                const flatTypes = schemaTypes.flatMap(t => Array.isArray(t) ? t : [t])
+                    .map(t => String(t));
+
+                const robotsEl = document.querySelector('meta[name="robots"]')
+                    || document.querySelector('meta[name="ROBOTS"]');
+                const robotsContent = robotsEl ? (robotsEl.getAttribute('content') || '') : null;
+
+                const origin = location.origin;
+                const host = location.hostname.replace(/^www\\./, '');
+                const seen = new Set();
+                const internalLinks = [];
+                document.querySelectorAll('a[href]').forEach(a => {
+                    try {
+                        const u = new URL(a.href, location.href);
+                        if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+                        const linkHost = u.hostname.replace(/^www\\./, '');
+                        if (linkHost !== host) return;
+                        const key = u.origin + u.pathname + u.search;
+                        if (seen.has(key)) return;
+                        seen.add(key);
+                        // Skip pure hash / current page identical
+                        if (u.pathname === location.pathname && !u.search) return;
+                        internalLinks.push(u.href);
+                    } catch (e) {}
+                });
+
+                return {
+                    h1Count: h1s.length,
+                    h1Info,
+                    totalImages,
+                    missingAlt,
+                    noLazy,
+                    og,
+                    pageTitle,
+                    schemaCount: scripts.length,
+                    schemaTypes: flatTypes,
+                    robotsContent,
+                    internalLinks,
+                };
+            }"""
+        )
+    except Exception as e:
+        log(f"[WARNING] Homepage deep evaluate failed: {e}")
+        return
+
+    # ── 1. H1 quality ──
+    h1_count = int(data.get("h1Count") or 0)
+    h1_info = data.get("h1Info") or []
+    if h1_count == 0:
         add_issue(
             issues,
-            "Missing H1",
+            "No H1 tag found on homepage",
+            "HIGH",
+            "homepage",
+            "No H1 tag found on homepage.",
+            "Add a single descriptive H1 heading in the homepage hero (theme editor).",
+        )
+        log("[WARNING] H1: missing")
+    elif h1_count > 1:
+        add_issue(
+            issues,
+            "Multiple H1 tags",
             "MEDIUM",
             "homepage",
-            "No H1 tag was found on the homepage. The H1 is the primary on-page SEO signal that tells search engines what the page is about. Without it, the store is missing a critical ranking opportunity for primary keywords like 'vintage clothing London'.",
-            "Add a single H1 tag to the homepage hero section. Example: 'Curated Vintage & Second Hand Clothing London | Rokit'. This can be done in the Shopify theme editor — no coding required.",
+            f"Multiple H1 tags found ({h1_count}). Only one H1 recommended per page.",
+            "Keep a single H1 for the primary page topic; demote extras to H2.",
         )
-        log("[WARNING] SEO: H1 missing")
+        log(f"[WARNING] H1: multiple ({h1_count})")
     else:
-        log("[INFO] SEO: H1 [OK]")
+        h1 = h1_info[0] if h1_info else {}
+        if h1.get("hasSvg") or h1.get("empty"):
+            add_issue(
+                issues,
+                "Logo used as H1",
+                "HIGH",
+                "homepage",
+                "Logo used as H1 — no text heading found. Google cannot read SVG as page heading.",
+                "Replace the logo-only H1 with a text heading (keep the logo in an <img> or decorative element).",
+            )
+            log("[WARNING] H1: SVG/empty logo heading")
+        else:
+            log(f"[INFO] H1: OK — \"{(h1.get('text') or '')[:80]}\"")
 
-    og = soup.find("meta", property=re.compile("^og:", re.I))
-    if not og:
-        add_issue(issues, "Missing Open Graph tags", "LOW", "homepage", "No OG tags found.", "Add og:title, og:description, og:image.")
-        log("[WARNING] SEO: OG tags missing")
+    # ── 2. Image alt text ──
+    total_imgs = int(data.get("totalImages") or 0)
+    missing_alt = int(data.get("missingAlt") or 0)
+    if total_imgs > 0:
+        pct = missing_alt / total_imgs
+        if pct > 0.50:
+            add_issue(
+                issues,
+                "Images missing alt text",
+                "HIGH",
+                "homepage",
+                f"{missing_alt} of {total_imgs} images missing alt text. Affects SEO and accessibility.",
+                "Add descriptive alt attributes to all meaningful images; use alt=\"\" for decorative ones.",
+            )
+            log(f"[WARNING] Alt text: {missing_alt}/{total_imgs} missing (HIGH)")
+        elif pct > 0.20:
+            add_issue(
+                issues,
+                "Images missing alt text",
+                "MEDIUM",
+                "homepage",
+                f"{missing_alt} of {total_imgs} images missing alt text. Affects SEO and accessibility.",
+                "Add descriptive alt attributes to all meaningful images; use alt=\"\" for decorative ones.",
+            )
+            log(f"[WARNING] Alt text: {missing_alt}/{total_imgs} missing (MEDIUM)")
+        else:
+            log(f"[INFO] Alt text: {missing_alt}/{total_imgs} missing [OK]")
     else:
-        log("[INFO] SEO: OG tags [OK]")
+        log("[INFO] Alt text: no images found")
+
+    # ── 3. Lazy loading ──
+    no_lazy = int(data.get("noLazy") or 0)
+    if no_lazy > 5:
+        add_issue(
+            issues,
+            "Images missing lazy loading",
+            "MEDIUM",
+            "homepage",
+            f"{no_lazy} images missing lazy loading. Increases initial page load time.",
+            "Add loading=\"lazy\" to below-the-fold images (keep the first few eager for LCP).",
+        )
+        log(f"[WARNING] Lazy loading: {no_lazy} below-fold images without lazy")
+    else:
+        log(f"[INFO] Lazy loading: {no_lazy} below-fold without lazy [OK]")
+
+    # ── 5. Schema markup ──
+    schema_count = int(data.get("schemaCount") or 0)
+    schema_types = [str(t) for t in (data.get("schemaTypes") or [])]
+    types_lower = " ".join(schema_types).lower()
+    wanted = ("product", "localbusiness", "organization")
+    has_wanted = any(w in types_lower for w in wanted)
+    if schema_count == 0:
+        add_issue(
+            issues,
+            "No structured data",
+            "HIGH",
+            "homepage",
+            "No structured data (schema.org) found. Missing rich snippet opportunities.",
+            "Add JSON-LD for Organization (and Product / LocalBusiness where relevant).",
+        )
+        log("[WARNING] Schema: none found")
+    elif not has_wanted:
+        add_issue(
+            issues,
+            "Incomplete schema markup",
+            "MEDIUM",
+            "homepage",
+            "Basic schema present but missing LocalBusiness or Organization markup.",
+            "Extend JSON-LD to include Organization and/or LocalBusiness (and Product on PDPs).",
+        )
+        log(f"[WARNING] Schema: present ({schema_types[:5]}) but missing Org/LocalBusiness/Product")
+    else:
+        log(f"[INFO] Schema: OK — types include {', '.join(schema_types[:8])}")
+
+    # ── 6. OG tags ──
+    og = data.get("og") or {}
+    required_og = ("title", "description", "image", "type")
+    missing_og = [f"og:{k}" for k in required_og if not (og.get(k) or "").strip()]
+    if missing_og:
+        add_issue(
+            issues,
+            "Incomplete Open Graph tags",
+            "MEDIUM",
+            "homepage",
+            f"Missing Open Graph tags: {', '.join(missing_og)}.",
+            "Add og:title, og:description, og:image, and og:type for better social sharing.",
+        )
+        log(f"[WARNING] OG tags missing: {', '.join(missing_og)}")
+    else:
+        log("[INFO] OG tags: complete [OK]")
+
+    og_title = (og.get("title") or "").strip()
+    page_title = (data.get("pageTitle") or "").strip()
+    if og_title and page_title and og_title == page_title:
+        add_issue(
+            issues,
+            "og:title duplicates page title",
+            "LOW",
+            "homepage",
+            "og:title duplicates page title. Consider a more social-friendly version.",
+            "Write a shorter, share-oriented og:title that differs from the SEO <title>.",
+        )
+        log("[WARNING] OG: og:title duplicates page title")
+
+    # ── 7. Robots meta ──
+    robots = data.get("robotsContent")
+    if robots is None:
+        log("[INFO] Robots meta: not set (default index,follow) [OK]")
+    elif "noindex" in str(robots).lower():
+        add_issue(
+            issues,
+            "Page set to noindex",
+            "CRITICAL",
+            "homepage",
+            "Page is set to noindex — search engines cannot index this store.",
+            "Remove noindex from the robots meta tag (or Shopify search-engine listing settings).",
+        )
+        log("[WARNING] Robots: noindex detected — CRITICAL")
+    else:
+        log(f"[INFO] Robots meta: {robots} [OK]")
+
+    # ── 4. Broken internal links (up to 15 HEAD requests, one issue card) ──
+    internal = list(data.get("internalLinks") or [])
+    broken: list[str] = []
+    checked = 0
+    for href in internal:
+        if checked >= 15:
+            break
+        if not href or not _same_host(href, base_url):
+            continue
+        checked += 1
+        try:
+            r = session.head(href, timeout=5, allow_redirects=True)
+            code = r.status_code
+            if code == 405 or code == 403:
+                r = session.get(href, timeout=5, allow_redirects=True, stream=True)
+                code = r.status_code
+                try:
+                    r.close()
+                except Exception:
+                    pass
+            if code == 404:
+                path = urlparse(href).path or href
+                broken.append(path)
+                log(f"[WARNING] Broken internal link: {path} → 404")
+        except Exception:
+            pass
+
+    if broken:
+        paths = ", ".join(broken[:10])
+        more = f" (+{len(broken) - 10} more)" if len(broken) > 10 else ""
+        add_issue(
+            issues,
+            "Broken internal links",
+            "HIGH",
+            "homepage",
+            f"Broken link found: {paths}{more} returns 404."
+            if len(broken) == 1
+            else f"Broken links found: {paths}{more} return 404.",
+            "Update or remove the broken internal links from the homepage navigation/content.",
+        )
+        log(f"[WARNING] Broken links: {len(broken)} of {checked} checked")
+    else:
+        log(f"[INFO] Broken links: 0 of {checked} checked [OK]")
+
+
+def apply_issue_score_impact(scores: dict, issues: list) -> dict:
+    """
+    Deduct points from Lighthouse SEO (and accessibility for alt issues) by severity:
+    CRITICAL -25, HIGH -15, MEDIUM -8, LOW -3.
+    """
+    penalties = {"CRITICAL": 25, "HIGH": 15, "MEDIUM": 8, "LOW": 3}
+    out = dict(scores or {})
+    seo_deduction = 0
+    a11y_deduction = 0
+    for iss in issues:
+        sev = str(iss.get("severity") or "LOW").upper()
+        pts = penalties.get(sev, 0)
+        seo_deduction += pts
+        title = str(iss.get("title") or "").lower()
+        if "alt text" in title or "accessibility" in title:
+            a11y_deduction += pts
+
+    for key, deduction in (("seo", seo_deduction), ("accessibility", a11y_deduction)):
+        val = out.get(key)
+        if isinstance(val, (int, float)) and deduction:
+            out[key] = max(0, int(val) - deduction)
+            log(f"[INFO] Score impact: {key} {int(val)} → {out[key]} (−{deduction})")
+    return out
 
 
 def check_trust(html: str, issues: list) -> None:
@@ -1659,6 +1979,7 @@ def run_playwright_audit(base_url: str, mode: str, output_folder: str, session: 
                     theme = detect_theme(html)
                     check_seo(html, issues)
                     check_trust(html, issues)
+                    check_homepage_deep(page, session, base_url, issues)
                 if name == "product":
                     product_url = url
                 if name == "contact":
@@ -1686,7 +2007,9 @@ def run_playwright_audit(base_url: str, mode: str, output_folder: str, session: 
                         shot_path = ""
 
                 check_dummy_text(html, name, issues)
-                check_links(page, session, name, issues, base_url)
+                # Homepage broken links handled by check_homepage_deep (one card, ≤15)
+                if name != "homepage":
+                    check_links(page, session, name, issues, base_url)
                 check_images(page, session, name, issues)
 
                 if name == "homepage":
@@ -1953,6 +2276,9 @@ def main() -> None:
             "monthly_app_cost": 0,
             "screenshots_folder": os.path.join(output_folder, "screenshots"),
         }
+
+    # Apply severity-based score impact after all issues collected
+    scores = apply_issue_score_impact(scores, issues)
 
     pdf_path = ""
     pdf_path = os.path.join(
