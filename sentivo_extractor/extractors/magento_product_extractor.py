@@ -180,6 +180,23 @@ class MagentoProductExtractor(BaseExtractor):
         )
         return product
 
+    @staticmethod
+    def expand_custom_options(
+        product: dict[str, Any],
+        html: str,
+        *,
+        logger: logging.Logger | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        Expand Magento priceOptions custom options into priced variants.
+        Returns an enriched product copy, or None to keep the single-variant DOM result.
+        """
+        from sentivo_extractor.extractors.magento_custom_options import (
+            try_expand_custom_option_variants,
+        )
+
+        return try_expand_custom_option_variants(product, html, logger=logger)
+
     def _generate_description_gemini(self, title: str) -> str:
         """Generate a short product description via Gemini; empty string on failure."""
         try:

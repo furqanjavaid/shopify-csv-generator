@@ -98,6 +98,13 @@ class MagentoExtractor(BaseExtractor):
                         log.info(
                             "Magento primary DOM extractor succeeded for %s", url
                         )
+                        # Before early return: expand MageWorx/custom priceOptions
+                        # into priced variants when eligible; otherwise keep DOM.
+                        expanded = MagentoProductExtractor.expand_custom_options(
+                            dom, html, logger=log
+                        )
+                        if expanded:
+                            return expanded
                         return dom
             except Exception as exc:  # noqa: BLE001
                 log.debug("MagentoProductExtractor skipped: %s", exc)

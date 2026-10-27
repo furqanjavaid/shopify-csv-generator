@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html><head><title>Hip rafter bar</title></head>
+<body>
+<h1 class="page-title"><span>Hip Rafter Bar - Aluminium Capped</span></h1>
+<div class="product attribute sku"><div class="value" itemprop="sku">T60RH</div></div>
+<div class="price-box" data-role="priceBox">
+  <span class="price-wrapper price-including-tax" data-price-type="finalPrice" data-price-amount="94.152001"><span class="price">£94.15</span></span>
+</div>
+<div class="product.attribute.description"><div class="value">Aluminium hip rafter bar.</div></div>
+<div class="product media"><img class="gallery-placeholder__image" src="/media/catalog/product/t/6/t60rh.jpg" alt="T60RH"/></div>
+<form id="product_addtocart_form">
+  <div class="product-options-wrapper" id="product-options-wrapper">
+    <div class="fieldset">
+      <div class="field">
+        <label class="label"><span>Colour</span></label>
+        <div class="control">
+          <div class="options-list">
+            <div class="field choice"><input type="radio" class="product-custom-option" name="options[184]" id="h690" value="690" price="0"/><label for="h690">White</label></div>
+            <div class="field choice"><input type="radio" class="product-custom-option" name="options[184]" id="h691" value="691" price="0"/><label for="h691">Brown</label></div>
+          </div>
+        </div>
+      </div>
+      <div class="field">
+        <label class="label"><span>Length</span></label>
+        <div class="control">
+          <div class="options-list">
+            <div class="field choice"><input type="radio" class="product-custom-option" name="options[185]" id="h692" value="692" price="78.46"/><label for="h692">4m + £94.15 £78.46</label></div>
+            <div class="field choice"><input type="radio" class="product-custom-option" name="options[185]" id="h693" value="693" price="97.58"/><label for="h693">5m + £117.10 £97.58</label></div>
+            <div class="field choice"><input type="radio" class="product-custom-option" name="options[185]" id="h694" value="694" price="120.42"/><label for="h694">6m + £144.50 £120.42</label></div>
+            <div class="field choice"><input type="radio" class="product-custom-option" name="options[185]" id="h695" value="695" price="78.46"/><label for="h695">4m + £94.15 £78.46</label></div>
+            <div class="field choice"><input type="radio" class="product-custom-option" name="options[185]" id="h696" value="696" price="97.58"/><label for="h696">5m + £117.10 £97.58</label></div>
+            <div class="field choice"><input type="radio" class="product-custom-option" name="options[185]" id="h697" value="697" price="120.42"/><label for="h697">6m + £144.50 £120.42</label></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</form>
+<script type="text/x-magento-init">
+{
+  "#product_addtocart_form": {
+    "priceOptions": {
+      "optionConfig": {
+        "184": {
+          "690": {"prices": {"oldPrice": {"amount": 0}, "basePrice": {"amount": 0}, "finalPrice": {"amount": 0}}, "type": "fixed", "name": "White", "title": "White"},
+          "691": {"prices": {"oldPrice": {"amount": 0}, "basePrice": {"amount": 0}, "finalPrice": {"amount": 0}}, "type": "fixed", "name": "Brown", "title": "Brown"}
+        },
+        "185": {
+          "692": {"prices": {"oldPrice": {"amount": 94.152001}, "basePrice": {"amount": 78.46}, "finalPrice": {"amount": 94.152001}}, "type": "fixed", "name": "4m", "title": "4m"},
+          "693": {"prices": {"oldPrice": {"amount": 117.096001}, "basePrice": {"amount": 97.58}, "finalPrice": {"amount": 117.096001}}, "type": "fixed", "name": "5m", "title": "5m"},
+          "694": {"prices": {"oldPrice": {"amount": 144.504001}, "basePrice": {"amount": 120.42}, "finalPrice": {"amount": 144.504001}}, "type": "fixed", "name": "6m", "title": "6m"},
+          "695": {"prices": {"oldPrice": {"amount": 94.152001}, "basePrice": {"amount": 78.46}, "finalPrice": {"amount": 94.152001}}, "type": "fixed", "name": "4m", "title": "4m"},
+          "696": {"prices": {"oldPrice": {"amount": 117.096001}, "basePrice": {"amount": 97.58}, "finalPrice": {"amount": 117.096001}}, "type": "fixed", "name": "5m", "title": "5m"},
+          "697": {"prices": {"oldPrice": {"amount": 144.504001}, "basePrice": {"amount": 120.42}, "finalPrice": {"amount": 144.504001}}, "type": "fixed", "name": "6m", "title": "6m"}
+        }
+      }
+    }
+  }
+}
+</script>
+<script>
+require(['jquery', 'optionDependency', 'uiRegistry'], function ($, optionDependency, registry) {
+  var optionBase = registry.get('mageworxOptionBase');
+  if (optionBase) {
+    optionBase.addUpdater(40, optionDependency({"isAdmin":false,"dependencyRulesJson":"[{\"conditions\":[{\"values\":[\"690\"],\"type\":\"!eq\",\"id\":184}],\"condition_type\":\"or\",\"actions\":{\"hide\":{\"185\":{\"values\":{\"692\":\"692\",\"693\":\"693\",\"694\":\"694\"},\"id\":185}}}},{\"conditions\":[{\"values\":[\"691\"],\"type\":\"!eq\",\"id\":184}],\"condition_type\":\"or\",\"actions\":{\"hide\":{\"185\":{\"values\":{\"695\":\"695\",\"696\":\"696\",\"697\":\"697\"},\"id\":185}}}}]"}));
+  }
+});
+</script>
+</body></html>
