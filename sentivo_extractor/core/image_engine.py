@@ -64,6 +64,8 @@ _SIZE_IN_PATH = re.compile(
     r"[_-](small|medium|large|thumb|mini|tiny)(?=\.|/|$)",
     re.I,
 )
+# Magento resized copies: /media/catalog/product/cache/<32 hex>/…
+_MAGENTO_CACHE_HASH_RE = re.compile(r"/cache/[a-f0-9]{32}/", re.I)
 _STRIP_QUERY_KEYS = frozenset(
     {
         "w",
@@ -160,12 +162,32 @@ def normalize_image_url(raw: str, base_url: str) -> str:
     return url.rstrip("?&")
 
 
+def is_magento_catalog_product_image_url(url: str) -> bool:
+    """True for Magento catalog product image paths (incl. /cache/<hash>/ variants)."""
+    if not url:
+        return False
+    low = url.lower()
+    return "/media/catalog/product/" in low
+
+
 def dedupe_key(url: str) -> str:
+    """
+    Normalize URL for image dedupe.
+
+    Query string is ignored. Magento catalog product URLs also drop the
+    /cache/<32-hex>/ segment so resized copies of the same file collapse.
+    Non-Magento URLs are unchanged aside from existing size-in-path stripping.
+    """
     if not url:
         return ""
     parsed = urlparse(url.lower())
-    path = _SIZE_IN_PATH.sub("", parsed.path)
+    path = parsed.path or ""
+    # Magento only: strip cache hash directory (same file, different resize).
+    if "/media/catalog/product/" in path:
+        path = _MAGENTO_CACHE_HASH_RE.sub("/", path)
+    path = _SIZE_IN_PATH.sub("", path)
     path = re.sub(r"[-_](\d{2,4})w(?=\.|$)", "", path)
+    # Query string intentionally omitted from the key.
     return f"{parsed.netloc}{path}"
 
 
@@ -813,21 +835,33 @@ class ProductionImageEngine:
                 continue
             filtered.append(c)
 
+        # Preserve encounter order; collapse Magento cache-size duplicates to first URL.
         groups: dict[str, list[ImageCandidate]] = {}
+        group_order: list[str] = []
         for c in filtered:
             key = dedupe_key(c.url)
-            groups.setdefault(key, []).append(c)
+            if key not in groups:
+                groups[key] = []
+                group_order.append(key)
+            groups[key].append(c)
 
         duplicates_removed = max(0, len(filtered) - len(groups))
         picked: list[ImageCandidate] = []
-        for group in groups.values():
-            best = max(
-                group,
-                key=lambda x: (x.width_hint, len(x.url)),
-            )
-            picked.append(best)
+        for key in group_order:
+            group = groups[key]
+            if is_magento_catalog_product_image_url(group[0].url):
+                # Magento: keep first occurrence (original order).
+                picked.append(group[0])
+            else:
+                best = max(
+                    group,
+                    key=lambda x: (x.width_hint, len(x.url)),
+                )
+                picked.append(best)
 
-        picked.sort(key=lambda x: (-x.width_hint, x.url))
+        # Non-Magento: keep prior largest-first sort. Magento: keep original order.
+        if not any(is_magento_catalog_product_image_url(c.url) for c in picked):
+            picked.sort(key=lambda x: (-x.width_hint, x.url))
         verified_images: list[dict[str, Any]] = []
         broken: list[dict[str, Any]] = []
         verified_urls: dict[str, str] = {}
