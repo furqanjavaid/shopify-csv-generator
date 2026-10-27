@@ -26,6 +26,8 @@ from sentivo_extractor.core.utils import (
 logger = logging.getLogger(__name__)
 
 MAX_CUSTOM_OPTION_VARIANTS = 100
+# Cap for synthetic priceOptions script injected into Playwright HTML.
+MAX_OPTION_CONFIG_INJECT_BYTES = 2 * 1024 * 1024
 
 _OPTIONS_NAME_RE = re.compile(r"options\[(\d+)\]", re.I)
 _CUT_CONFIG_RE = re.compile(r"CutConfiguratorWidget|cutconfiguratorwidget", re.I)
@@ -65,6 +67,49 @@ def _balanced_json_object(text: str, start: int) -> str | None:
             if depth == 0:
                 return text[start : i + 1]
     return None
+
+
+def build_price_options_init_script(option_config: dict[str, Any]) -> str | None:
+    """
+    Build a synthetic text/x-magento-init script containing priceOptions.optionConfig
+    in the shape extract_price_options_config already parses. Returns None when the
+    payload is empty, not a dict, or larger than MAX_OPTION_CONFIG_INJECT_BYTES.
+    """
+    if not isinstance(option_config, dict) or not option_config:
+        return None
+    payload = {
+        "#product_addtocart_form": {
+            "priceOptions": {
+                "optionConfig": option_config,
+            }
+        }
+    }
+    try:
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return None
+    if len(body.encode("utf-8")) > MAX_OPTION_CONFIG_INJECT_BYTES:
+        return None
+    return f'<script type="text/x-magento-init">{body}</script>'
+
+
+def inject_option_config_into_html(
+    html: str, option_config: dict[str, Any] | None
+) -> str:
+    """
+    Append a synthetic priceOptions init script to HTML (string only).
+    Inserts before </body> when present; otherwise appends. Unchanged on skip.
+    """
+    if not html or not isinstance(option_config, dict) or not option_config:
+        return html
+    script = build_price_options_init_script(option_config)
+    if not script:
+        return html
+    lower = html.lower()
+    idx = lower.rfind("</body>")
+    if idx >= 0:
+        return html[:idx] + script + html[idx:]
+    return html + script
 
 
 def extract_price_options_config(html: str) -> dict[str, Any] | None:

@@ -24,6 +24,58 @@ _SUCURI_MARKERS = (
     "website firewall",
 )
 
+# Lightweight gate: custom-option PDP without CutConfiguratorWidget.
+_MAGEWORX_OPTIONS_GATE_JS = """() => {
+  try {
+    if (typeof CutConfiguratorWidget !== 'undefined') {
+      return false;
+    }
+    const form = document.querySelector('#product_addtocart_form');
+    if (!form) {
+      return false;
+    }
+    return !!form.querySelector('input.product-custom-option');
+  } catch (e) {
+    return false;
+  }
+}"""
+
+# Read MageWorx optionConfig from uiRegistry (survives x-magento-init strip).
+_MAGEWORX_OPTION_CONFIG_JS = """() => {
+  try {
+    if (typeof require === 'undefined') {
+      return null;
+    }
+    let reg = null;
+    try {
+      reg = require('uiRegistry');
+    } catch (e) {
+      return null;
+    }
+    if (!reg || typeof reg.get !== 'function') {
+      return null;
+    }
+    const base = reg.get('mageworxOptionBase');
+    if (!base) {
+      return null;
+    }
+    const cfg = base.optionConfig
+      || (base.options && base.options.optionConfig)
+      || null;
+    if (!cfg || typeof cfg !== 'object') {
+      return null;
+    }
+    const keys = Object.keys(cfg);
+    if (!keys.length) {
+      return null;
+    }
+    // Structured clone via JSON so Playwright can transfer plain data only.
+    return JSON.parse(JSON.stringify(cfg));
+  } catch (e) {
+    return null;
+  }
+}"""
+
 
 def is_sucuri_block(html: str) -> bool:
     low = (html or "").lower()
@@ -217,6 +269,9 @@ class MagentoBrowserPool:
                 self.logger.warning(
                     "[Magento] CutConfiguratorWidget not ready after wait — probing keys"
                 )
+            # Snapshot MageWorx optionConfig from uiRegistry before content() when
+            # eligible (custom options, no CutConfigurator). Additive; never raises.
+            option_config = await self._maybe_read_mageworx_option_config()
             html = await self._page.content()
             pricing = await self._read_cut_configurator_pricing()
             from sentivo_extractor.core.cloudflare import (
@@ -242,12 +297,47 @@ class MagentoBrowserPool:
                     self.logger.warning(
                         "[Magento] cloudscraper fallback failed %s: %s", url, cf_exc
                     )
+            if option_config:
+                try:
+                    from sentivo_extractor.extractors.magento_custom_options import (
+                        inject_option_config_into_html,
+                    )
+
+                    injected = inject_option_config_into_html(html or "", option_config)
+                    if injected != (html or ""):
+                        html = injected
+                        self.logger.info(
+                            "[MagentoOptions] injected optionConfig for %s", url
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
             if html:
                 self._warmed = True
             return {"html": html or "", "configurator_pricing": pricing}
         except Exception as exc:  # noqa: BLE001
             self.logger.warning("[Magento] page fetch failed %s: %s", url, exc)
             return {"html": "", "configurator_pricing": None}
+
+    async def _maybe_read_mageworx_option_config(self) -> dict[str, Any] | None:
+        """
+        When the PDP has custom-option radios and no CutConfiguratorWidget, read
+        mageworxOptionBase.optionConfig from uiRegistry. Otherwise do not call the
+        registry evaluate. Never raises; returns None on any failure.
+        """
+        assert self._page is not None
+        try:
+            eligible = await self._page.evaluate(_MAGEWORX_OPTIONS_GATE_JS)
+        except Exception:  # noqa: BLE001
+            return None
+        if not eligible:
+            return None
+        try:
+            cfg = await self._page.evaluate(_MAGEWORX_OPTION_CONFIG_JS)
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(cfg, dict) or not cfg:
+            return None
+        return cfg
 
     async def _read_cut_configurator_pricing(self) -> dict[str, Any] | None:
         """Evaluate Vue store → structured pricePerSqm / size / polish / holes."""
