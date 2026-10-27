@@ -380,6 +380,233 @@ def looks_like_category_listing_html(html: str) -> bool:
     return False
 
 
+_TOOLBAR_ITEMS_RE = re.compile(
+    r"(?:toolbar-amount|pages-amount|amount)[^<]{0,120}?(\d+)\s*Items?\b"
+    r"|(\d+)\s*Items?\b",
+    re.I | re.S,
+)
+
+
+def _seed_has_product_detail_signals(html: str) -> bool:
+    """True when the HTML looks like a single Magento/Woo product detail page."""
+    low = (html or "").lower()
+    if not low:
+        return False
+    if 'id="product_addtocart_form"' in low or "id='product_addtocart_form'" in low:
+        return True
+    if "product-info-main" in low:
+        return True
+    # Product JSON-LD that includes an Offer (PDP), not a bare listing ItemList.
+    has_product_type = (
+        '"@type":"product"' in low
+        or '"@type": "product"' in low
+        or '"@type":["product"' in low
+    )
+    has_offer = (
+        '"offers"' in low
+        or '"@type":"offer"' in low
+        or '"@type": "offer"' in low
+        or '"@type":"aggregateoffer"' in low
+    )
+    if has_product_type and has_offer:
+        return True
+    return False
+
+
+def _seed_has_listing_signals(html: str) -> bool:
+    """
+    Conservative listing signals (Magento + light WooCommerce).
+
+    Requires clear grid / category markers — not a lone product-item.
+    """
+    low = (html or "").lower()
+    if not low or len(low) < 200:
+        return False
+    item_count = low.count("product-item")
+    has_category_body = "catalog-category-view" in low
+    has_toolbar_items = bool(_TOOLBAR_ITEMS_RE.search(html or ""))
+    has_products_grid = (
+        item_count >= 2
+        or low.count("product-item-link") >= 2
+        or low.count("product-item-info") >= 2
+    )
+    # Magento category: body class OR (grid + toolbar Items)
+    if has_category_body and (has_products_grid or has_toolbar_items):
+        return True
+    if has_products_grid and has_toolbar_items:
+        return True
+    # WooCommerce listing (same conservative bar): products grid + several cards
+    woo_cards = low.count("type-product") + low.count("woocommerce-loop-product")
+    if "products columns-" in low and woo_cards >= 2:
+        return True
+    if "ul.products" in low and woo_cards >= 2 and "single-product" not in low:
+        return True
+    return False
+
+
+def classify_seed_page(html: str, url: str = "") -> str:
+    """
+    Classify a non-homepage seed as LISTING or PRODUCT.
+
+    LISTING only when listing signals are present AND product-detail signals
+    are absent. Any doubt → PRODUCT (keeps sheetplastics-style direct extract).
+    """
+    del url  # reserved for future same-URL JSON-LD checks
+    if not (html or "").strip():
+        return "PRODUCT"
+    if _seed_has_product_detail_signals(html):
+        return "PRODUCT"
+    if _seed_has_listing_signals(html):
+        return "LISTING"
+    return "PRODUCT"
+
+
+def parse_listing_items_count(html: str) -> int | None:
+    """Parse Magento/Woo toolbar 'N Items' count when present."""
+    if not html:
+        return None
+    m = _TOOLBAR_ITEMS_RE.search(html)
+    if not m:
+        return None
+    raw = m.group(1) or m.group(2)
+    try:
+        n = int(raw)
+        return n if n > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def fetch_seed_html_via_strategies(
+    url: str,
+    *,
+    timeout: float = 25.0,
+    logger: logging.Logger | None = None,
+) -> str:
+    """One strategy-aware GET for seed classification (no Playwright)."""
+    from sentivo_extractor.core.http_client import fetch_with_strategies
+
+    log = logger or logging.getLogger("sentivo_extractor.product_discovery")
+    resp = fetch_with_strategies(
+        url,
+        timeout=timeout,
+        raise_for_status=False,
+        logger=log,
+    )
+    if resp is None:
+        return ""
+    status = getattr(resp, "status_code", None)
+    if isinstance(status, int) and status >= 400:
+        return ""
+    return str(getattr(resp, "text", None) or "")
+
+
+def expand_listing_seed_product_urls(
+    seed_url: str,
+    *,
+    initial_html: str = "",
+    max_products: int = 500,
+    max_pages: int = 15,
+    card_selector: str | None = None,
+    logger: logging.Logger | None = None,
+) -> list[str]:
+    """
+    Expand a LISTING seed into product PDP URLs.
+
+    Fetches via fetch_with_strategies, follows ?p= / pagination links, waits
+    ≥1s between page requests, and stops around the toolbar Items count when known.
+    """
+    log = logger or logging.getLogger("sentivo_extractor.product_discovery")
+    seed = (seed_url or "").strip()
+    if not seed:
+        return []
+
+    from sentivo_extractor.core.http_client import fetch_with_strategies
+
+    def _fetch(page_url: str) -> str:
+        resp = fetch_with_strategies(
+            page_url,
+            timeout=25.0,
+            raise_for_status=False,
+            logger=log,
+        )
+        if resp is None:
+            return ""
+        status = getattr(resp, "status_code", None)
+        if isinstance(status, int) and status >= 400:
+            return ""
+        return str(getattr(resp, "text", None) or "")
+
+    product_urls: list[str] = []
+    seen_pages: set[str] = set()
+    queue: list[str] = [seed]
+    expected_items = parse_listing_items_count(initial_html) if initial_html else None
+    first = True
+    idx = 0
+
+    while idx < len(queue) and len(product_urls) < max_products:
+        page_url = queue[idx]
+        idx += 1
+        key = canonicalize_product_url(page_url) or page_url
+        if key in seen_pages:
+            continue
+        if len(seen_pages) >= max_pages:
+            break
+        if page_url != seed and not pagination_stays_in_category(page_url, seed):
+            continue
+        seen_pages.add(key)
+
+        if first and initial_html and page_url == seed:
+            html = initial_html
+        else:
+            if not first:
+                time.sleep(1.0)
+            try:
+                html = _fetch(page_url)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[Seed] listing page fetch failed %s: %s", page_url, exc)
+                continue
+        first = False
+        if not (html or "").strip():
+            continue
+
+        if expected_items is None:
+            expected_items = parse_listing_items_count(html)
+
+        found = extract_products_from_listing_html(
+            html,
+            page_url,
+            max_links=max_products,
+            card_selector=card_selector,
+        )
+        found = [u for u in found if not is_category_listing_url(u)]
+        # Never treat the listing seed itself as a product.
+        seed_key = canonicalize_product_url(seed) or seed
+        found = [
+            u for u in found if (canonicalize_product_url(u) or u) != seed_key
+        ]
+        product_urls.extend(found)
+        product_urls = unique_preserve(product_urls)[:max_products]
+
+        if expected_items is not None and len(product_urls) >= expected_items:
+            break
+
+        for pu in discover_pagination_urls(
+            html, seed, max_pages=max_pages, stay_in_category=True
+        ):
+            pk = canonicalize_product_url(pu) or pu
+            if pk not in seen_pages:
+                queue.append(pu)
+
+        # Synthetic Magento ?p= when HTML has no pagination links yet.
+        if page_url == seed and len(queue) == 1 and (
+            expected_items is None or len(product_urls) < (expected_items or 0)
+        ):
+            for n in range(2, min(max_pages, 15) + 1):
+                queue.append(_category_page_url(seed, n, param="p"))
+
+    return unique_preserve(product_urls)[:max_products]
+
+
 def is_magento_products_html_url(url: str) -> bool:
     """
     Magento SEO path that may be a category OR a PDP:

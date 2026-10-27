@@ -58,11 +58,14 @@ from sentivo_extractor.core.platform_fingerprint import (
 )
 from sentivo_extractor.core.product_discovery import (
     canonicalize_product_url,
+    classify_seed_page,
     clear_sitemap_failure_cache,
     count_same_domain_html_product_links,
     discover_category_seed_products,
     discover_domain_products,
+    expand_listing_seed_product_urls,
     fetch_html_for_category_detect,
+    fetch_seed_html_via_strategies,
     is_category_listing_url,
     is_direct_product_page_url,
     is_homepage_url,
@@ -1280,7 +1283,43 @@ class UniversalCrawler:
                         )
                         product_url = (disc.get("product_urls") or [""])[0]
                     elif not is_homepage_url(seed_url):
-                        product_url = canonicalize_product_url(seed_url) or seed_url
+                        # Non-homepage CSV seeds may be listings — classify first.
+                        product_url = ""
+                        try:
+                            seed_html = fetch_seed_html_via_strategies(
+                                seed_url, logger=self.logger
+                            )
+                            kind = classify_seed_page(seed_html, seed_url)
+                            if kind == "LISTING":
+                                found = expand_listing_seed_product_urls(
+                                    seed_url,
+                                    initial_html=seed_html,
+                                    max_products=1,
+                                    max_pages=3,
+                                    logger=self.logger,
+                                )
+                                product_url = (found or [""])[0]
+                                self.logger.info(
+                                    "[Seed] %s -> LISTING (%s product links)",
+                                    seed_url,
+                                    len(found),
+                                )
+                            else:
+                                self.logger.info(
+                                    "[Seed] %s -> PRODUCT", seed_url
+                                )
+                                product_url = (
+                                    canonicalize_product_url(seed_url) or seed_url
+                                )
+                        except Exception as seed_exc:  # noqa: BLE001
+                            self.logger.info(
+                                "[Seed] %s -> PRODUCT (classify failed: %s)",
+                                seed_url,
+                                seed_exc,
+                            )
+                            product_url = (
+                                canonicalize_product_url(seed_url) or seed_url
+                            )
                 except Exception as exc:
                     self.logger.warning(
                         "[Pre-flight] Could not discover sample PDP for %s: %s",
@@ -1423,6 +1462,59 @@ class UniversalCrawler:
                         url,
                         exc,
                     )
+
+            # Non-homepage seed that would otherwise be a direct PDP: classify
+            # LISTING vs PRODUCT via one strategy-aware fetch. LISTING expands to
+            # product links; PRODUCT / doubt / fetch failure → today's direct extract.
+            if not is_home and not treat_as_category and not force_product:
+                seed_html = ""
+                seed_kind = "PRODUCT"
+                try:
+                    seed_html = fetch_seed_html_via_strategies(
+                        url, logger=self.logger
+                    )
+                    seed_kind = classify_seed_page(seed_html, url)
+                except Exception as exc:  # noqa: BLE001
+                    self.logger.warning(
+                        "[Seed] classify fetch failed for %s: %s — PRODUCT fallback",
+                        url,
+                        exc,
+                    )
+                    seed_kind = "PRODUCT"
+
+                if seed_kind == "LISTING":
+                    try:
+                        self._detect_seed_platform(url, domain)
+                    except Exception as exc:  # noqa: BLE001
+                        self.logger.warning(
+                            "Platform detect failed for seed %s: %s", url, exc
+                        )
+                    found = expand_listing_seed_product_urls(
+                        url,
+                        initial_html=seed_html,
+                        max_products=(
+                            remaining if remaining is not None else 10**9
+                        ),
+                        card_selector=card_sel,
+                        logger=self.logger,
+                    )
+                    self.logger.info(
+                        "[Seed] %s -> LISTING (%s product links)",
+                        url,
+                        len(found),
+                    )
+                    if not found:
+                        reason = f"listing_seed_empty: {url}"
+                        self.logger.error(reason)
+                        self._failed_reasons.append((url, reason))
+                        continue
+                    for pu in found:
+                        self._url_meta[pu] = meta
+                    urls.extend(found)
+                    per_domain_count[domain] += len(found)
+                    continue
+
+                self.logger.info("[Seed] %s -> PRODUCT", url)
 
             # Single product seed → direct extract (existing behaviour).
             if not is_home and not treat_as_category:
