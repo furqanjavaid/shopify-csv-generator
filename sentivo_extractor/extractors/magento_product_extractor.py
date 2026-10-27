@@ -8,6 +8,7 @@ standard internal product schema used by the Decision Engine.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Any
 from urllib.parse import urlparse
@@ -135,6 +136,14 @@ class MagentoProductExtractor(BaseExtractor):
             else:
                 description_text = spec_line
 
+        _boilerplate = "Engineering Plastics Direct Plastics Recommended Experts"
+        if (not (description_html or "").strip()) or (
+            _boilerplate.lower() in (description_html or "").lower()
+        ):
+            gemini_html = self._generate_description_gemini(title)
+            if gemini_html:
+                description_html = gemini_html
+
         price, cut_to_size = self._price(soup, html)
         images = self._images(soup, url)
 
@@ -170,6 +179,30 @@ class MagentoProductExtractor(BaseExtractor):
             len(specs),
         )
         return product
+
+    def _generate_description_gemini(self, title: str) -> str:
+        """Generate a short product description via Gemini; empty string on failure."""
+        try:
+            api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+            if not api_key or not (title or "").strip():
+                return ""
+            import google.generativeai as genai
+
+            genai.configure(api_key=api_key)
+            model = genai.GenerativeModel("gemini-1.5-flash")
+            prompt = (
+                "Write a 2-3 sentence product description for an engineering plastics "
+                f"product called '{title}'. Focus on the material properties, common "
+                "applications, and dimensions. Keep it professional and factual. "
+                "Return only the description, no extra text."
+            )
+            response = model.generate_content(prompt)
+            text = (getattr(response, "text", None) or "").strip()
+            if not text:
+                return ""
+            return f"<p>{text}</p>"
+        except Exception:
+            return ""
 
     def _first_text(self, soup: BeautifulSoup, selectors: tuple[str, ...]) -> str:
         for sel in selectors:
