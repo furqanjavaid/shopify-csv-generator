@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any, Callable, Iterable
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
@@ -92,6 +93,122 @@ def _is_woocommerce_product_href(href: str) -> bool:
     if "/product-category/" in path or "/product_category/" in path:
         return False
     return "/product/" in path
+
+
+def discover_woocommerce_store_api_products(
+    origin: str,
+    *,
+    max_products: int = 500,
+    per_page: int = 100,
+    logger: logging.Logger | None = None,
+) -> list[str]:
+    """
+    Fallback product discovery via WooCommerce Store API.
+
+    GET /wp-json/wc/store/v1/products?per_page=100&page=N
+    Paginate with X-WP-TotalPages; collect each item's permalink.
+    Uses the shared fetch strategy chain (plain curl / chrome_tls / …).
+    """
+    import json
+
+    log = logger or logging.getLogger("sentivo_extractor")
+    base = (origin or "").rstrip("/")
+    if not base:
+        return []
+
+    try:
+        from sentivo_extractor.core.http_client import fetch_with_strategies
+    except Exception as exc:  # pragma: no cover
+        log.warning("[WooCommerce] Store API unavailable (import): %s", exc)
+        return []
+
+    out: list[str] = []
+    page = 1
+    total_pages = 1
+    per_page = max(1, min(int(per_page or 100), 100))
+
+    while page <= total_pages and len(out) < max_products:
+        api_url = (
+            f"{base}/wp-json/wc/store/v1/products"
+            f"?per_page={per_page}&page={page}"
+        )
+        try:
+            resp = fetch_with_strategies(
+                api_url,
+                timeout=25,
+                raise_for_status=False,
+                logger=log,
+            )
+        except Exception as exc:
+            log.warning(
+                "[WooCommerce] Store API page %s failed: %s", page, exc
+            )
+            break
+
+        status = getattr(resp, "status_code", None)
+        if status != 200:
+            log.info(
+                "[WooCommerce] Store API HTTP %s on page %s — stopping",
+                status,
+                page,
+            )
+            break
+
+        headers = getattr(resp, "headers", None) or {}
+        raw_pages = None
+        try:
+            raw_pages = headers.get("X-WP-TotalPages") or headers.get(
+                "x-wp-totalpages"
+            )
+        except Exception:
+            raw_pages = None
+        if raw_pages:
+            try:
+                total_pages = max(1, int(raw_pages))
+            except (TypeError, ValueError):
+                pass
+
+        try:
+            data = resp.json() if hasattr(resp, "json") else None
+        except Exception:
+            try:
+                data = json.loads(getattr(resp, "text", None) or "")
+            except Exception:
+                data = None
+
+        if not isinstance(data, list) or not data:
+            if page == 1:
+                log.info("[WooCommerce] Store API returned no products")
+            break
+
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            permalink = (
+                item.get("permalink")
+                or item.get("permalink_template")
+                or ""
+            )
+            permalink = str(permalink or "").strip()
+            if not permalink:
+                continue
+            if not permalink.startswith(("http://", "https://")):
+                permalink = urljoin(base + "/", permalink.lstrip("/"))
+            out.append(permalink)
+            if len(out) >= max_products:
+                break
+
+        log.info(
+            "[WooCommerce] Store API page %s/%s → %s product URL(s) so far",
+            page,
+            total_pages,
+            len(out),
+        )
+        page += 1
+        if page <= total_pages and len(out) < max_products:
+            time.sleep(1.0)
+
+    return unique_preserve(out)[:max_products]
 
 PRODUCT_HREF_HINTS = (
     "/product/",
@@ -1496,6 +1613,10 @@ def discover_domain_products(
 
     resolved_platform = infer_discovery_platform(html, explicit=resolved_early or platform)
 
+    # Product URLs gathered from category/pagination HTML before sitemap probes.
+    category_product_count = len(unique_preserve(product_urls))
+    sitemap_product_count = 0
+
     if follow_sitemaps:
         allow_shopify = should_probe_shopify_product_sitemaps(resolved_platform, [])
         sitemap_urls, sm_notes = collect_sitemap_seed_urls(
@@ -1548,6 +1669,7 @@ def discover_domain_products(
                     platform=resolved_platform,
                 )
             product_urls.extend(found)
+            sitemap_product_count += len(found)
             log.info(
                 "Sitemap product URLs found: %s from %s (platform=%s)",
                 len(found),
@@ -1615,6 +1737,39 @@ def discover_domain_products(
                     )
                 except Exception as exc:  # noqa: BLE001
                     notes.append(f"magento_category_expand_failed:{cat_url}:{exc}")
+
+    # WooCommerce: when sitemap yields 0 product URLs, use Store API
+    # (even if category pages already found some URLs).
+    store_api_count = 0
+    if resolved_platform == "WooCommerce" and sitemap_product_count == 0:
+        try:
+            if max_products > 0:
+                api_cap = max(0, int(max_products) - len(unique_preserve(product_urls)))
+            else:
+                api_cap = 500_000
+            api_found: list[str] = []
+            if api_cap > 0:
+                api_found = discover_woocommerce_store_api_products(
+                    origin,
+                    max_products=api_cap,
+                    logger=log,
+                )
+            store_api_count = len(api_found)
+            if api_found:
+                product_urls.extend(api_found)
+                notes.append(f"woocommerce_store_api_products:{store_api_count}")
+            else:
+                notes.append("woocommerce_store_api_products:0")
+            log.info(
+                "[WooCommerce] Discovery sources — category: %s, sitemap: %s, "
+                "store_api: %s",
+                category_product_count,
+                sitemap_product_count,
+                store_api_count,
+            )
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"woocommerce_store_api_failed:{exc}")
+            log.warning("[WooCommerce] Store API fallback failed: %s", exc)
 
     product_urls = unique_preserve(product_urls)[:max_products]
     return {
