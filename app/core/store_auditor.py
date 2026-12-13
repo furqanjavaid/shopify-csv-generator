@@ -1045,6 +1045,163 @@ def _safe_goto(page, target: str, timeout: int = 15000) -> bool:
             return False
 
 
+def collect_homepage_deep_seo(page) -> dict[str, Any]:
+    """
+    Homepage deep SEO / technical checks (ported from lead-engine auditor).
+    Covers: H1 quality, image alt, lazy loading, schema, OG tags, robots, link list.
+    """
+    try:
+        data = page.evaluate(
+            """() => {
+                const h1s = Array.from(document.querySelectorAll('h1'));
+                const h1Info = h1s.map(h => {
+                    const text = (h.innerText || h.textContent || '').trim();
+                    const hasSvg = !!h.querySelector('svg');
+                    return { text, hasSvg, empty: !text };
+                });
+
+                const imgs = Array.from(document.querySelectorAll('img'));
+                const totalImages = imgs.length;
+                const missingAlt = imgs.filter(img => {
+                    if (!img.hasAttribute('alt')) return true;
+                    const alt = (img.getAttribute('alt') || '').trim();
+                    return alt.length === 0;
+                }).length;
+                const belowFold = imgs.slice(3);
+                const noLazy = belowFold.filter(img => {
+                    const loading = (img.getAttribute('loading') || '').toLowerCase();
+                    return loading !== 'lazy';
+                }).length;
+
+                const getOg = (prop) => {
+                    const el = document.querySelector(`meta[property="${prop}"]`)
+                        || document.querySelector(`meta[property="${prop.toLowerCase()}"]`);
+                    return el ? (el.getAttribute('content') || '').trim() : '';
+                };
+                const og = {
+                    title: getOg('og:title'),
+                    description: getOg('og:description'),
+                    image: getOg('og:image'),
+                    type: getOg('og:type'),
+                };
+                const pageTitle = (document.title || '').trim();
+
+                const schemaTypes = [];
+                const scripts = Array.from(
+                    document.querySelectorAll('script[type="application/ld+json"]')
+                );
+                const collectType = (node) => {
+                    if (!node || typeof node !== 'object') return;
+                    const t = node['@type'];
+                    if (t) schemaTypes.push(t);
+                    if (Array.isArray(node['@graph'])) {
+                        node['@graph'].forEach(collectType);
+                    }
+                    ['mainEntity', 'about', 'publisher', 'brand', 'itemListElement'].forEach(k => {
+                        const v = node[k];
+                        if (!v) return;
+                        if (Array.isArray(v)) v.forEach(collectType);
+                        else collectType(v);
+                    });
+                };
+                scripts.forEach(s => {
+                    try {
+                        let rawText = (s.textContent || '').trim();
+                        if (!rawText) return;
+                        rawText = rawText.replace(/^<!--/, '').replace(/-->$/, '').trim();
+                        const raw = JSON.parse(rawText);
+                        const nodes = Array.isArray(raw) ? raw : [raw];
+                        nodes.forEach(collectType);
+                    } catch (e) {}
+                });
+                const flatTypes = schemaTypes.flatMap(t => Array.isArray(t) ? t : [t])
+                    .map(t => String(t));
+
+                const robotsEl = document.querySelector('meta[name="robots" i]');
+                const robotsContent = robotsEl ? (robotsEl.getAttribute('content') || '') : null;
+
+                const host = location.hostname.replace(/^www\\./i, '');
+                const seen = new Set();
+                const internalLinks = [];
+                document.querySelectorAll('a[href]').forEach(a => {
+                    try {
+                        const hrefAttr = (a.getAttribute('href') || '').trim();
+                        if (!hrefAttr || hrefAttr.startsWith('#')
+                            || hrefAttr.toLowerCase().startsWith('mailto:')
+                            || hrefAttr.toLowerCase().startsWith('tel:')
+                            || hrefAttr.toLowerCase().startsWith('javascript:')) {
+                            return;
+                        }
+                        const u = new URL(a.href, location.href);
+                        if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+                        const linkHost = u.hostname.replace(/^www\\./i, '');
+                        if (linkHost !== host) return;
+                        let pathKey = u.pathname || '/';
+                        if (pathKey.length > 1 && pathKey.endsWith('/')) pathKey = pathKey.slice(0, -1);
+                        const key = u.origin + pathKey + u.search;
+                        if (seen.has(key)) return;
+                        seen.add(key);
+                        let cur = location.pathname || '/';
+                        if (cur.length > 1 && cur.endsWith('/')) cur = cur.slice(0, -1);
+                        if (pathKey === cur && !u.search) return;
+                        internalLinks.push(u.href);
+                    } catch (e) {}
+                });
+
+                return {
+                    h1Count: h1s.length,
+                    h1Info,
+                    totalImages,
+                    missingAlt,
+                    noLazy,
+                    og,
+                    pageTitle,
+                    schemaCount: scripts.length,
+                    schemaTypes: flatTypes,
+                    robotsContent,
+                    internalLinks,
+                };
+            }"""
+        )
+    except Exception as exc:
+        return {"error": str(exc)}
+
+    return data if isinstance(data, dict) else {"error": "no data"}
+
+
+def check_broken_internal_links_get(
+    session: requests.Session,
+    internal_links: list[str],
+    base_url: str,
+    limit: int = 15,
+) -> list[str]:
+    """GET-check internal links (up to `limit`); return broken paths (404/410)."""
+    broken: list[str] = []
+    checked = 0
+    base_host = urlparse(base_url).netloc.replace("www.", "").lower()
+    for href in internal_links or []:
+        if checked >= limit:
+            break
+        if not href:
+            continue
+        try:
+            link_host = urlparse(href).netloc.replace("www.", "").lower()
+            if link_host and base_host and link_host != base_host:
+                continue
+            checked += 1
+            r = session.get(href, timeout=5, allow_redirects=True, stream=True)
+            code = int(r.status_code or 0)
+            try:
+                r.close()
+            except Exception:
+                pass
+            if code in (404, 410):
+                broken.append(urlparse(href).path or href)
+        except Exception:
+            continue
+    return broken
+
+
 def check_dead_links(page, base_url: str) -> list[str]:
     """Find internal links that 404."""
     dead_links: list[str] = []
@@ -1271,6 +1428,10 @@ def run_requests_audit(url: str, progress: ProgressCallback = None) -> dict[str,
         "canonical_href": "",
         "robots_meta": "",
         "has_robots_meta": False,
+        "og_title": "",
+        "og_description": "",
+        "og_image": "",
+        "og_type": "",
         "product_urls_hint": [],
         "status_code": 0,
         "requests_error": "",
@@ -1328,6 +1489,15 @@ def run_requests_audit(url: str, progress: ProgressCallback = None) -> dict[str,
     if robots and robots.get("content"):
         findings["has_robots_meta"] = True
         findings["robots_meta"] = robots["content"]
+
+    def _og(prop: str) -> str:
+        tag = soup.find("meta", attrs={"property": re.compile(rf"^{re.escape(prop)}$", re.I)})
+        return (tag.get("content") or "").strip() if tag else ""
+
+    findings["og_title"] = _og("og:title")
+    findings["og_description"] = _og("og:description")
+    findings["og_image"] = _og("og:image")
+    findings["og_type"] = _og("og:type")
 
     # Hint product URLs for Playwright
     product_urls: list[str] = []
@@ -1398,6 +1568,20 @@ def run_playwright_audit(
         "contact_found": False,
         "extra_pages_crawled": [],
         "screenshots": {},
+        # Deep SEO (merged from former lead-engine auditor)
+        "seo_h1_count": 0,
+        "seo_h1_is_logo": False,
+        "seo_total_images": 0,
+        "seo_missing_alt": 0,
+        "seo_no_lazy": 0,
+        "seo_schema_count": 0,
+        "seo_schema_types": [],
+        "seo_has_org_schema": False,
+        "seo_og": {},
+        "seo_og_title_duplicates": False,
+        "seo_robots_noindex": False,
+        "seo_broken_get_links": [],
+        "seo_deep_error": "",
     }
 
     homepage_screenshot = ""
@@ -1431,6 +1615,81 @@ def run_playwright_audit(
         findings["has_h1"] = bool(h1)
         findings["h1_text"] = h1.inner_text().strip() if h1 else ""
         findings["h1_has_content"] = bool(findings["h1_text"])
+
+        # Deep SEO / technical checks on homepage (always — single Store Auditor)
+        _emit(progress, "Running homepage deep SEO checks...")
+        deep = collect_homepage_deep_seo(page)
+        if deep.get("error"):
+            findings["seo_deep_error"] = str(deep["error"])
+            _emit(progress, f"      Deep SEO evaluate warning: {deep['error']}")
+        else:
+            h1_count = int(deep.get("h1Count") or 0)
+            h1_info = deep.get("h1Info") or []
+            findings["seo_h1_count"] = h1_count
+            if h1_count == 1 and h1_info:
+                h0 = h1_info[0] if isinstance(h1_info[0], dict) else {}
+                findings["seo_h1_is_logo"] = bool(h0.get("hasSvg") or h0.get("empty"))
+                if h0.get("text") and not findings["h1_text"]:
+                    findings["h1_text"] = str(h0.get("text") or "")[:200]
+                    findings["h1_has_content"] = True
+                    findings["has_h1"] = True
+            elif h1_count == 0:
+                findings["has_h1"] = False
+                findings["h1_has_content"] = False
+
+            findings["seo_total_images"] = int(deep.get("totalImages") or 0)
+            findings["seo_missing_alt"] = int(deep.get("missingAlt") or 0)
+            findings["seo_no_lazy"] = int(deep.get("noLazy") or 0)
+            findings["seo_schema_count"] = int(deep.get("schemaCount") or 0)
+            schema_types = [str(t) for t in (deep.get("schemaTypes") or [])]
+            findings["seo_schema_types"] = schema_types
+            normalised = " ".join(t.split("/")[-1].strip().lower() for t in schema_types)
+            findings["seo_has_org_schema"] = (
+                "organization" in normalised or "localbusiness" in normalised
+            )
+
+            og = deep.get("og") or {}
+            findings["seo_og"] = {
+                "title": (og.get("title") or "").strip(),
+                "description": (og.get("description") or "").strip(),
+                "image": (og.get("image") or "").strip(),
+                "type": (og.get("type") or "").strip(),
+            }
+            og_title = findings["seo_og"]["title"]
+            page_title = (deep.get("pageTitle") or "").strip()
+            findings["seo_og_title_duplicates"] = bool(
+                og_title and page_title and og_title == page_title
+            )
+
+            robots = deep.get("robotsContent")
+            findings["seo_robots_noindex"] = bool(
+                robots is not None and "noindex" in str(robots).lower()
+            )
+            if robots is not None and not findings.get("robots_meta"):
+                findings["has_robots_meta"] = True
+                findings["robots_meta"] = str(robots)
+
+            try:
+                broken_get = check_broken_internal_links_get(
+                    _session(), list(deep.get("internalLinks") or []), url, limit=15
+                )
+                findings["seo_broken_get_links"] = broken_get
+                # Merge into dead_links later after HEAD scan
+                if broken_get:
+                    _emit(
+                        progress,
+                        f"      Deep SEO broken links (GET): {len(broken_get)}",
+                    )
+            except Exception as exc:
+                _emit(progress, f"      Deep SEO broken-link scan failed: {exc}")
+
+            _emit(
+                progress,
+                f"      SEO: H1={h1_count} · alt missing="
+                f"{findings['seo_missing_alt']}/{findings['seo_total_images']} · "
+                f"schema={findings['seo_schema_count']} · "
+                f"noindex={'yes' if findings['seo_robots_noindex'] else 'no'}",
+            )
 
         hero_btns = page.query_selector_all(
             "a.button, button, .btn, [class*='hero'] a, [class*='banner'] a"
@@ -1481,9 +1740,13 @@ def run_playwright_audit(
             )
             findings["carousel_slide_count"] = len(slides)
 
-        # Dead links from homepage
+        # Dead links from homepage (HEAD) + merge GET deep-SEO breaks
         _emit(progress, "Validating internal links...")
-        findings["dead_links"] = check_dead_links(page, url)
+        dead = list(check_dead_links(page, url) or [])
+        for path in findings.get("seo_broken_get_links") or []:
+            if path and path not in dead:
+                dead.append(path)
+        findings["dead_links"] = dead
 
         # Multi-page crawl (about/contact/collections/cart/policies soft-check)
         crawl_info = crawl_extra_pages(browser, url, progress)
@@ -2256,6 +2519,148 @@ def build_report_findings(raw: dict, base_url: str) -> list[dict]:
         status="pass" if not mismatches else "fail",
     ))
 
+    # ── Deep SEO findings (merged from former lead-engine auditor) ──
+    h1_count = int(raw.get("seo_h1_count") or (1 if raw.get("has_h1") else 0))
+    h1_logo = bool(raw.get("seo_h1_is_logo"))
+    h1_ok = h1_count == 1 and not h1_logo and bool(raw.get("h1_has_content"))
+    if h1_count == 0:
+        h1_issue = "No H1 tag found on homepage"
+        h1_sev = "HIGH"
+    elif h1_count > 1:
+        h1_issue = f"Multiple H1 tags found ({h1_count})"
+        h1_sev = "MEDIUM"
+    elif h1_logo:
+        h1_issue = "Logo used as H1 — no text heading"
+        h1_sev = "HIGH"
+    else:
+        h1_issue = "Single descriptive H1 present"
+        h1_sev = "HIGH"
+    findings.append(_finding(
+        301, "H1 Quality", h1_sev, "marketing",
+        h1_ok,
+        h1_issue,
+        f"H1 count={h1_count}; text={(raw.get('h1_text') or '')[:80] or 'n/a'}",
+        "Google uses H1 as a primary topical signal",
+        "Keep one descriptive text H1 in the hero; demote extras to H2",
+        [base_url],
+        home_shot,
+        status="pass" if h1_ok else "fail",
+    ))
+
+    total_imgs = int(raw.get("seo_total_images") or 0)
+    missing_alt = int(raw.get("seo_missing_alt") or 0)
+    alt_pct = (missing_alt / float(total_imgs)) if total_imgs else 0.0
+    alt_ok = total_imgs == 0 or alt_pct <= 0.20
+    alt_sev = "HIGH" if alt_pct > 0.50 else "MEDIUM"
+    findings.append(_finding(
+        302, "Image Alt Text", alt_sev, "marketing",
+        alt_ok,
+        (
+            f"Alt text coverage OK ({missing_alt}/{total_imgs} missing)"
+            if alt_ok
+            else f"{missing_alt} of {total_imgs} images missing alt text"
+        ),
+        f"Missing alt: {missing_alt}/{total_imgs} ({alt_pct:.0%})",
+        "Missing alt hurts SEO and accessibility",
+        "Add descriptive alt on meaningful images; empty alt only for decorative ones",
+        [base_url],
+        home_shot,
+        status="pass" if alt_ok else ("fail" if alt_pct > 0.50 else "warning"),
+    ))
+
+    no_lazy = int(raw.get("seo_no_lazy") or 0)
+    lazy_ok = no_lazy <= 5
+    findings.append(_finding(
+        303, "Image Lazy Loading", "MEDIUM", "speed",
+        lazy_ok,
+        "Below-fold images use lazy loading" if lazy_ok
+        else f"{no_lazy} below-fold images missing loading=\"lazy\"",
+        f"Below-fold images without lazy: {no_lazy}",
+        "Eager below-fold images slow first paint",
+        "Add loading=\"lazy\" to below-the-fold images (keep LCP image eager)",
+        [base_url],
+        home_shot,
+        status="pass" if lazy_ok else "warning",
+    ))
+
+    schema_count = int(raw.get("seo_schema_count") or 0)
+    schema_types = raw.get("seo_schema_types") or []
+    has_org = bool(raw.get("seo_has_org_schema"))
+    schema_ok = schema_count > 0 and bool(schema_types) and has_org
+    if schema_count == 0 or not schema_types:
+        schema_issue = "No structured data (schema.org) found"
+        schema_sev = "HIGH"
+    elif not has_org:
+        schema_issue = "Schema present but missing Organization/LocalBusiness"
+        schema_sev = "MEDIUM"
+    else:
+        schema_issue = "Organization/LocalBusiness schema present"
+        schema_sev = "MEDIUM"
+    findings.append(_finding(
+        304, "Structured Data", schema_sev, "marketing",
+        schema_ok,
+        schema_issue,
+        f"JSON-LD scripts={schema_count}; types={', '.join(schema_types[:8]) or 'none'}",
+        "Missing schema reduces rich-result eligibility",
+        "Add JSON-LD for Organization (and LocalBusiness/Product where relevant)",
+        [base_url],
+        home_shot,
+        status="pass" if schema_ok else "fail",
+    ))
+
+    og = raw.get("seo_og") or {}
+    if not any(og.values()):
+        # Fall back to requests-phase OG fields
+        og = {
+            "title": raw.get("og_title") or "",
+            "description": raw.get("og_description") or "",
+            "image": raw.get("og_image") or "",
+            "type": raw.get("og_type") or "",
+        }
+    missing_og = [f"og:{k}" for k in ("title", "description", "image", "type") if not (og.get(k) or "").strip()]
+    og_ok = not missing_og
+    findings.append(_finding(
+        305, "Open Graph Tags", "MEDIUM", "marketing",
+        og_ok,
+        "Open Graph tags complete" if og_ok
+        else f"Missing Open Graph tags: {', '.join(missing_og)}",
+        f"og:title={(og.get('title') or '')[:60] or '—'}; "
+        f"image={'yes' if og.get('image') else 'no'}",
+        "Incomplete OG tags hurt social sharing previews",
+        "Add og:title, og:description, og:image, and og:type",
+        [base_url],
+        home_shot,
+        status="pass" if og_ok else "warning",
+    ))
+    if raw.get("seo_og_title_duplicates"):
+        findings.append(_finding(
+            306, "OG Title Distinct", "LOW", "marketing",
+            False,
+            "og:title duplicates page title",
+            f"title={(raw.get('meta_title') or og.get('title') or '')[:80]}",
+            "Duplicate OG title is a weaker social preview",
+            "Write a shorter share-oriented og:title that differs from <title>",
+            [base_url],
+            home_shot,
+            status="warning",
+        ))
+
+    noindex = bool(raw.get("seo_robots_noindex")) or (
+        "noindex" in str(raw.get("robots_meta") or "").lower()
+    )
+    findings.append(_finding(
+        307, "Robots Indexability", "CRITICAL" if noindex else "HIGH", "marketing",
+        not noindex,
+        "Homepage is indexable" if not noindex
+        else "Page is set to noindex — search engines cannot index this store",
+        raw.get("robots_meta") or "robots meta not set (default index,follow)",
+        "noindex blocks organic discovery entirely",
+        "Remove noindex from robots meta / Shopify search-engine listing settings",
+        [base_url],
+        home_shot,
+        status="pass" if not noindex else "fail",
+    ))
+
     return findings
 
 
@@ -2318,10 +2723,7 @@ async def run_audit(
     _emit(progress, "Building scores...")
     scores = calculate_scores(raw)
     findings = build_report_findings(raw, base_url)
-
-    if mode == "full":
-        # Extra full-mode note already covered by meta checks
-        pass
+    # mode "cro" and "full" share the same auditor (deep SEO always included)
 
     product_pages = []
     if raw.get("product_url"):

@@ -1598,107 +1598,23 @@ function registerIpc() {
     killJob("lead-finder");
   });
 
-  // ── Lead Engine: Store Auditor
+  // Store Auditor alias — same engine as run-auditor (app.core.store_auditor)
   ipcMain.handle("run-store-auditor", async (_event, config = {}) => {
-    const scriptPath = path.join(
-      PROJECT_ROOT,
-      "sentivo_extractor",
-      "cli",
-      "lead_engine",
-      "auditor_cli.py"
-    );
-    if (!fs.existsSync(scriptPath)) {
-      throw new Error(`auditor_cli.py not found: ${scriptPath}`);
-    }
-    ensurePython();
-    const job = jobs["store-auditor"];
-    if (!job) throw new Error("Unknown job: store-auditor");
-    if (job.proc) throw new Error("A store-auditor job is already running.");
-
-    const env = { ...process.env };
-    env.PYTHONPATH = PROJECT_ROOT + path.delimiter + (env.PYTHONPATH || "");
-    env.PYTHONUTF8 = "1";
-
-    job.stopped = false;
-    job.meta = {};
-
-    sendToRenderer(
-      "store-auditor-log",
-      `[INFO] CMD: ${PYTHON_EXE} ${scriptPath}`
-    );
-
-    const proc = spawn(PYTHON_EXE, [scriptPath], {
-      cwd: PROJECT_ROOT,
-      env,
-      windowsHide: true,
+    const url = String(config.url || config.storeUrl || "").trim();
+    const mode = String(config.mode || "cro").trim() || "cro";
+    if (!url) throw new Error("Store URL is required.");
+    if (!fs.existsSync(MAIN_PY)) throw new Error(`main.py not found: ${MAIN_PY}`);
+    return spawnPythonJob({
+      jobName: "auditor",
+      args: [MAIN_PY, "audit", "--url", url, "--mode", mode],
+      logChannel: "auditor-log-line",
+      doneChannel: "auditor-done",
+      meta: {},
     });
-    job.proc = proc;
-
-    const emitLines = (stream) => {
-      const rl = readline.createInterface({
-        input: stream,
-        crlfDelay: Infinity,
-      });
-      rl.on("line", (line) => {
-        const text = String(line);
-        if (text.startsWith("<<<AUDIT_RESULT>>>")) {
-          try {
-            const result = JSON.parse(
-              text.slice("<<<AUDIT_RESULT>>>".length)
-            );
-            job.meta.result = result;
-            sendToRenderer("store-auditor-result", result);
-          } catch (_err) {
-            /* ignore parse errors */
-          }
-          return;
-        }
-        sendToRenderer("store-auditor-log", text);
-      });
-    };
-    if (proc.stdout) emitLines(proc.stdout);
-    if (proc.stderr) emitLines(proc.stderr);
-
-    proc.on("error", (err) => {
-      sendToRenderer(
-        "store-auditor-log",
-        `[ERROR] Failed to start Python: ${err.message}`
-      );
-      job.proc = null;
-      sendToRenderer("store-auditor-done", {
-        code: -1,
-        stopped: false,
-        error: err.message,
-        ...job.meta,
-      });
-    });
-
-    proc.on("close", (code) => {
-      const wasStopped = job.stopped;
-      job.proc = null;
-      job.stopped = false;
-      sendToRenderer("store-auditor-done", {
-        code: code == null ? -1 : code,
-        stopped: wasStopped,
-        ...job.meta,
-      });
-    });
-
-    try {
-      proc.stdin.write(JSON.stringify(config || {}));
-      proc.stdin.end();
-    } catch (err) {
-      sendToRenderer(
-        "store-auditor-log",
-        `[ERROR] Failed to send payload: ${err && err.message ? err.message : err}`
-      );
-    }
-
-    return { ok: true, pid: proc.pid };
   });
 
   ipcMain.on("stop-store-auditor", () => {
-    killJob("store-auditor");
+    killJob("auditor");
   });
 
   // ── Lead Engine: Store Auditor (batch over leads)
