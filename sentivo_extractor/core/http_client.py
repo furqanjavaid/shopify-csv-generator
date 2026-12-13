@@ -4,9 +4,17 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
+from requests.exceptions import (
+    ConnectionError as RequestsConnectionError,
+    ReadTimeout,
+    SSLError,
+    Timeout,
+)
 
 from sentivo_extractor.core.cloudflare import (
     clear_cloudscraper_cache,
@@ -20,8 +28,31 @@ from sentivo_extractor.core.utils import (
     DEFAULT_USER_AGENT,
     RateLimiter,
     RobotsCache,
-    retry_call,
 )
+
+# Per-domain fetch strategies (SiteGround/nginx drops Chrome-UA + plain TLS).
+# Order: keep existing path first so working domains stay unchanged; fall through
+# only after connection-level failure or HTTP 403/429/503.
+STRATEGY_EXISTING = "existing"
+STRATEGY_PLAIN = "plain"
+STRATEGY_CHROME_TLS = "chrome_tls"
+STRATEGY_LEGACY = "legacy"
+STRATEGY_ORDER: tuple[str, ...] = (
+    STRATEGY_EXISTING,
+    STRATEGY_PLAIN,
+    STRATEGY_CHROME_TLS,
+    STRATEGY_LEGACY,
+)
+PLAIN_USER_AGENT = "curl/8.4.0"
+PLAIN_HEADERS: dict[str, str] = {
+    "User-Agent": PLAIN_USER_AGENT,
+    "Accept": "*/*",
+}
+STRATEGY_BACKOFF_SEC = 0.35
+_FALLBACK_HTTP_STATUS = frozenset({403, 429, 503})
+
+_domain_strategy: dict[str, str] = {}
+_curl_cffi_warned = False
 
 # Optional residential / datacenter proxy for blocked storefronts.
 # GUI / CLI call set_proxy(); subprocesses inherit via SENTIVO_HTTP_PROXY.
@@ -58,6 +89,243 @@ def proxy_dict() -> dict[str, str] | None:
     if not url:
         return None
     return {"http": url, "https": url}
+
+
+def clear_domain_strategy_cache() -> None:
+    """Reset per-domain strategy cache (tests / new runs)."""
+    _domain_strategy.clear()
+
+
+def get_cached_fetch_strategy(url: str) -> str | None:
+    key = _strategy_domain(url)
+    return _domain_strategy.get(key) if key else None
+
+
+def _strategy_domain(url: str) -> str:
+    try:
+        host = (urlparse(url).netloc or "").lower()
+    except Exception:
+        return ""
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def _is_connection_level_failure(exc: BaseException) -> bool:
+    """True for abrupt TLS/connection drops that warrant a strategy switch."""
+    if isinstance(
+        exc,
+        (
+            RequestsConnectionError,
+            ConnectionError,
+            SSLError,
+            ReadTimeout,
+            Timeout,
+            requests.exceptions.ChunkedEncodingError,
+        ),
+    ):
+        return True
+    name = type(exc).__name__
+    if name in {
+        "RemoteDisconnected",
+        "ProtocolError",
+        "SSLEOFError",
+        "SSLError",
+        "ReadTimeoutError",
+    }:
+        return True
+    msg = str(exc).lower()
+    if "remotedisconnected" in msg or "connection aborted" in msg:
+        return True
+    if "missing close_notify" in msg or "connection reset" in msg:
+        return True
+    return False
+
+
+def _should_fallback_status(status: int | None) -> bool:
+    return status in _FALLBACK_HTTP_STATUS if status is not None else False
+
+
+def _set_domain_strategy(
+    domain: str, name: str, logger: logging.Logger | None
+) -> None:
+    if not domain:
+        return
+    prev = _domain_strategy.get(domain)
+    _domain_strategy[domain] = name
+    if prev != name and logger is not None:
+        logger.info("[Fetch] %s -> strategy=%s", domain, name)
+
+
+def _execute_fetch_strategy(
+    name: str,
+    url: str,
+    *,
+    session: requests.Session | None,
+    timeout: float,
+    proxies: dict[str, str] | None,
+    request_kwargs: dict[str, Any],
+) -> Any:
+    """Run a single named strategy once. Returns a response-like object."""
+    opts = dict(request_kwargs)
+    opts.setdefault("timeout", timeout)
+    opts.setdefault("allow_redirects", True)
+    if proxies:
+        opts["proxies"] = proxies
+        opts["timeout"] = max(float(opts.get("timeout") or timeout), 60.0)
+
+    if name == STRATEGY_EXISTING:
+        sess = session or requests.Session()
+        if session is None and "headers" not in opts:
+            opts["headers"] = {"User-Agent": DEFAULT_USER_AGENT}
+        return sess.get(url, **opts)
+
+    if name == STRATEGY_PLAIN:
+        # Curl-style UA only — SiteGround accepts this where Chrome UA fails.
+        plain_opts = {
+            "timeout": opts.get("timeout", timeout),
+            "allow_redirects": opts.get("allow_redirects", True),
+            "headers": dict(PLAIN_HEADERS),
+        }
+        if proxies:
+            plain_opts["proxies"] = proxies
+        return requests.get(url, **plain_opts)
+
+    if name == STRATEGY_CHROME_TLS:
+        global _curl_cffi_warned
+        try:
+            from curl_cffi import requests as curl_requests  # type: ignore
+        except Exception as exc:  # pragma: no cover - optional dep
+            if not _curl_cffi_warned:
+                logging.getLogger("sentivo_extractor").warning(
+                    "[Fetch] curl_cffi unavailable — skipping chrome_tls (%s)",
+                    exc,
+                )
+                _curl_cffi_warned = True
+            raise RuntimeError("curl_cffi_unavailable") from exc
+        chrome_opts: dict[str, Any] = {
+            "timeout": opts.get("timeout", timeout),
+            "allow_redirects": opts.get("allow_redirects", True),
+            "impersonate": "chrome124",
+        }
+        # Do not set UA / browser headers manually — impersonate owns the TLS+JA3 fingerprint.
+        if proxies:
+            chrome_opts["proxies"] = proxies
+        return curl_requests.get(url, **chrome_opts)
+
+    if name == STRATEGY_LEGACY:
+        legacy_opts = {
+            "timeout": opts.get("timeout", timeout),
+            "allow_redirects": opts.get("allow_redirects", True),
+            "headers": dict(BROWSER_HEADERS),
+        }
+        if proxies:
+            legacy_opts["proxies"] = proxies
+        return requests.get(url, **legacy_opts)
+
+    raise ValueError(f"Unknown fetch strategy: {name}")
+
+
+def fetch_with_strategies(
+    url: str,
+    *,
+    session: requests.Session | None = None,
+    timeout: float = 25.0,
+    proxies: dict[str, str] | None = None,
+    logger: logging.Logger | None = None,
+    request_kwargs: dict[str, Any] | None = None,
+    raise_for_status: bool = True,
+) -> Any:
+    """
+    Fetch URL with per-domain strategy chain.
+
+    1) existing (shared session / DEFAULT_USER_AGENT) — unchanged for working hosts
+    2) plain curl UA
+    3) curl_cffi chrome124 impersonation
+    4) legacy BROWSER_USER_AGENT + BROWSER_HEADERS
+
+    One attempt per strategy; short backoff between fall-throughs.
+    Caches the first working strategy per domain for the process lifetime.
+    """
+    log = logger or logging.getLogger("sentivo_extractor")
+    domain = _strategy_domain(url)
+    kwargs = dict(request_kwargs or {})
+    proxy = proxies if proxies is not None else proxy_dict()
+
+    order = list(STRATEGY_ORDER)
+    cached = _domain_strategy.get(domain) if domain else None
+    if cached and cached in STRATEGY_ORDER:
+        order = [cached] + [s for s in STRATEGY_ORDER if s != cached]
+
+    last_exc: BaseException | None = None
+    for idx, name in enumerate(order):
+        try:
+            resp = _execute_fetch_strategy(
+                name,
+                url,
+                session=session,
+                timeout=timeout,
+                proxies=proxy,
+                request_kwargs=kwargs,
+            )
+            if resp is None:
+                raise requests.RequestException(f"GET returned None for {url}")
+
+            status = getattr(resp, "status_code", None)
+            body = ""
+            try:
+                body = str(getattr(resp, "text", None) or "")
+            except Exception:
+                body = ""
+
+            # Cloudflare challenge pages: keep response for caller's cloudscraper path.
+            if is_cloudflare_challenge(body, status_code=status):
+                _set_domain_strategy(domain, name, log)
+                return resp
+
+            if _should_fallback_status(status if isinstance(status, int) else None):
+                last_exc = requests.HTTPError(
+                    f"HTTP {status} for {url}", response=resp
+                )
+                if idx < len(order) - 1:
+                    time.sleep(STRATEGY_BACKOFF_SEC)
+                continue
+
+            if raise_for_status:
+                raise_fn = getattr(resp, "raise_for_status", None)
+                if callable(raise_fn):
+                    raise_fn()
+                elif isinstance(status, int) and status >= 400:
+                    raise requests.HTTPError(
+                        f"HTTP {status} for {url}", response=resp
+                    )
+
+            _set_domain_strategy(domain, name, log)
+            return resp
+
+        except RuntimeError as exc:
+            # Missing curl_cffi — skip chrome_tls only.
+            if "curl_cffi_unavailable" in str(exc):
+                last_exc = exc
+                continue
+            raise
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            status = None
+            resp = getattr(exc, "response", None)
+            if resp is not None:
+                status = getattr(resp, "status_code", None)
+            if _is_connection_level_failure(exc) or _should_fallback_status(
+                status if isinstance(status, int) else None
+            ):
+                if idx < len(order) - 1:
+                    time.sleep(STRATEGY_BACKOFF_SEC)
+                continue
+            raise
+
+    if last_exc is not None:
+        raise last_exc
+    raise requests.RequestException(f"All fetch strategies failed for {url}")
 
 
 def _playwright_proxy_from_url(raw: str | None) -> dict[str, str] | None:
@@ -281,48 +549,23 @@ class HttpClient:
         if domain_uses_cloudscraper(url):
             return self._cloudscraper_get(url, **kwargs)
 
-        def _do() -> requests.Response:
-            self.limiter.wait()
-            opts: dict[str, Any] = {
-                "timeout": self.timeout,
-                "allow_redirects": True,
-            }
-            opts.update(kwargs)
-            if proxies:
-                opts["proxies"] = proxies
-                # Proxy CF solves often need a longer timeout.
-                opts["timeout"] = max(float(opts.get("timeout") or self.timeout), 60.0)
-            resp = self.session.get(url, **opts)
-            if resp is None:
-                raise requests.RequestException(f"session.get returned None for {url}")
-            # Do not raise on CF 403/challenge here — fallback runs after retry_call.
-            if is_cloudflare_challenge(
-                resp.text or "",
-                status_code=getattr(resp, "status_code", None),
-            ):
-                return resp
-            resp.raise_for_status()
-            return resp
-
-        try:
-            resp = retry_call(_do, retries=self.retries, logger=self.logger)
-        except requests.HTTPError as exc:
-            # Non-CF HTTP errors (404 etc.) still surface.
-            r = getattr(exc, "response", None)
-            status = getattr(r, "status_code", None) if r is not None else None
-            body = ""
-            try:
-                body = (r.text or "") if r is not None else ""
-            except Exception:
-                body = ""
-            if is_cloudflare_challenge(body, status_code=status):
-                return self._cloudscraper_get(url, **kwargs)
-            raise
+        self.limiter.wait()
+        req_kwargs = dict(kwargs)
+        # Existing strategy uses this session (DEFAULT_USER_AGENT or browser headers).
+        resp = fetch_with_strategies(
+            url,
+            session=self.session,
+            timeout=float(req_kwargs.pop("timeout", self.timeout) or self.timeout),
+            proxies=proxies,
+            logger=self.logger,
+            request_kwargs=req_kwargs,
+            raise_for_status=True,
+        )
 
         if resp is None:
             raise requests.RequestException(f"GET returned None for {url}")
         if is_cloudflare_challenge(
-            resp.text or "",
+            getattr(resp, "text", None) or "",
             status_code=getattr(resp, "status_code", None),
         ):
             return self._cloudscraper_get(url, **kwargs)

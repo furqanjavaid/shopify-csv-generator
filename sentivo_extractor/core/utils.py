@@ -380,11 +380,17 @@ class RobotsCache:
         if requests is None:
             return None
         try:
-            resp = requests.get(
+            # Share per-domain fetch strategies (plain curl / chrome_tls / …)
+            # so robots.txt is not blocked by Chrome-UA TLS drops.
+            from sentivo_extractor.core.http_client import fetch_with_strategies
+
+            sess = requests.Session()
+            sess.headers.update(self.headers)
+            resp = fetch_with_strategies(
                 robots_url,
-                headers=self.headers,
+                session=sess,
                 timeout=12,
-                allow_redirects=True,
+                raise_for_status=False,
             )
         except Exception:
             return None  # fail open

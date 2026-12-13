@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import re
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,48 @@ OPTIONAL_FIELDS = (
 )
 
 SEED_FIELDS = ("url", "type", *OPTIONAL_FIELDS)
+
+
+_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+
+def normalize_seed_url(raw: str) -> str:
+    """
+    Make any pasted URL usable: strip quotes/whitespace, add https:// when the
+    scheme is missing, and turn protocol-relative (//host/x) into https.
+    Returns "" when the value cannot be a URL.
+    """
+    u = (raw or "").strip().strip("\"'").strip()
+    if not u or " " in u:
+        return ""
+    if u.startswith("//"):
+        u = "https:" + u
+    elif not _SCHEME_RE.match(u):
+        u = "https://" + u.lstrip("/")
+    host = u.split("://", 1)[1].split("/", 1)[0]
+    if "." not in host and host.lower() != "localhost":
+        return ""
+    return u
+
+
+def _finalize_rows(rows: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Normalize URLs, drop invalid rows, dedupe by URL (first row wins)."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for row in rows:
+        url = normalize_seed_url(row.get("url", ""))
+        if not url:
+            continue
+        key = url.rstrip("/").lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        row["url"] = url
+        row.setdefault("type", "auto")
+        if not row["type"]:
+            row["type"] = "auto"
+        out.append(row)
+    return out
 
 
 def read_seed_csv(path: Path) -> list[dict[str, str]]:
@@ -47,8 +90,8 @@ def read_seed_csv(path: Path) -> list[dict[str, str]]:
                 line = line.strip()
                 if not line or line.lower().startswith("url"):
                     continue
-                rows.append({"url": line, "type": "auto"})
-    return rows
+                rows.append({"url": line.split(",")[0].strip(), "type": "auto"})
+    return _finalize_rows(rows)
 
 
 def seed_metadata(seed: dict[str, str]) -> dict[str, Any]:
@@ -88,6 +131,31 @@ def apply_seed_metadata(product: dict[str, Any], meta: dict[str, Any]) -> dict[s
             if t not in merged:
                 merged.append(t)
         product["tags"] = merged
+    # Cross-listed Magento category paths collected during slug dedupe.
+    memberships = meta.get("category_memberships") or []
+    if memberships:
+        existing_m = product.get("category_memberships") or []
+        if isinstance(existing_m, str):
+            existing_m = [existing_m]
+        merged_m = list(existing_m)
+        for path in memberships:
+            p = str(path or "").strip()
+            if p and p not in merged_m:
+                merged_m.append(p)
+        product["category_memberships"] = merged_m
+        tags = product.get("tags") or []
+        if isinstance(tags, str):
+            tags = [t.strip() for t in tags.split(",") if t.strip()]
+        else:
+            tags = list(tags)
+        for path in merged_m:
+            slug = path.rstrip("/").rsplit("/", 1)[-1]
+            if slug.endswith(".html"):
+                slug = slug[: -len(".html")]
+            tag = f"category:{slug}"
+            if tag not in tags:
+                tags.append(tag)
+        product["tags"] = tags
     if meta.get("priority"):
         product["priority"] = meta["priority"]
     if meta.get("expected_count") is not None:

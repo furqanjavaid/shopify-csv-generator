@@ -33,11 +33,19 @@ def detect_shopify(base_url: str, session: requests.Session | None = None) -> bo
     sess = session or requests.Session()
     probe = f"{base_url.rstrip('/')}/products.json?limit=1"
     try:
-        resp = sess.get(
+        from sentivo_extractor.core.http_client import fetch_with_strategies
+
+        resp = fetch_with_strategies(
             probe,
-            headers={"User-Agent": DEFAULT_USER_AGENT, "Accept": "application/json"},
+            session=sess,
             timeout=12,
-            allow_redirects=True,
+            request_kwargs={
+                "headers": {
+                    "User-Agent": DEFAULT_USER_AGENT,
+                    "Accept": "application/json",
+                }
+            },
+            raise_for_status=False,
         )
         if resp is None or getattr(resp, "status_code", 400) >= 400:
             return False
@@ -82,11 +90,14 @@ def detect_woocommerce(html: str, base_url: str = "", session: requests.Session 
     if base_url:
         sess = session or requests.Session()
         try:
-            resp = sess.get(
-                f"{base_url.rstrip('/')}/wp-json/wc/store/products?per_page=1",
-                headers={"User-Agent": DEFAULT_USER_AGENT},
+            from sentivo_extractor.core.http_client import fetch_with_strategies
+
+            resp = fetch_with_strategies(
+                f"{base_url.rstrip('/')}/wp-json/wc/store/v1/products?per_page=1",
+                session=sess,
                 timeout=8,
-                allow_redirects=True,
+                request_kwargs={"headers": {"User-Agent": DEFAULT_USER_AGENT}},
+                raise_for_status=False,
             )
             if (
                 resp is not None
@@ -208,6 +219,7 @@ def _fetch_homepage_html(
         fetch_text_with_cloudscraper,
         is_cloudflare_challenge,
     )
+    from sentivo_extractor.core.http_client import fetch_with_strategies
 
     sess = session or requests.Session()
     headers = dict(BROWSER_HEADERS) if browser_headers else {
@@ -217,7 +229,15 @@ def _fetch_homepage_html(
     if browser_headers:
         headers.setdefault("User-Agent", BROWSER_USER_AGENT)
     try:
-        resp = sess.get(url, headers=headers, timeout=20, allow_redirects=True)
+        # Prefer shared strategy chain so SiteGround Chrome-UA drops fall through
+        # to plain curl / chrome_tls instead of hard-failing detection.
+        resp = fetch_with_strategies(
+            url,
+            session=sess,
+            timeout=20,
+            request_kwargs={"headers": headers} if browser_headers else None,
+            raise_for_status=False,
+        )
         if resp is None:
             text = ""
             status = None

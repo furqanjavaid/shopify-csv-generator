@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from typing import Any, Callable, Iterable
@@ -218,9 +219,11 @@ PRODUCT_HREF_HINTS = (
     "/p/",
     "/katalog/",
     "/catalogue/",
-    "/p-",
     "/catalog/product/view/id/",
 )
+
+# Strict /p-<digits> product paths (e.g. /p-12345) — not bare "/p-" (matches p-shape-*).
+_PRODUCT_PATH_P_ID_RE = re.compile(r"/p-\d+(?:/|$|\.|\?)", re.I)
 
 # Listing / category path markers (never treat these as a single PDP).
 CATEGORY_PATH_MARKERS = (
@@ -230,6 +233,54 @@ CATEGORY_PATH_MARKERS = (
     "/category/",
     "/categories/",
     "/collections/",
+)
+
+# Magento range / common listing slug endings (category pages, not PDPs).
+_KNOWN_CATEGORY_SLUG_RE = re.compile(
+    r"(?:^|/)(?:"
+    r"[^/]*-roofs|"
+    r"rafter-bars|"
+    r"ridges|"
+    r"crestings-and-finials|"
+    r"trims-accessories|"
+    r"[^/]*-accessories|"
+    r"[^/]*-finials|"
+    r"glazing-bars"
+    r")(?:\.html)?$",
+    re.I,
+)
+
+# Main product grid containers (Magento + Woo).
+_MAIN_LIST_CONTAINER_SELECTORS = (
+    "ol.products.list.items.product-items",
+    "ol.products.list.product-items",
+    "ol.products.product-items",
+    "ol.products.list",
+    "ol.products",
+    "ul.products",
+    ".products.wrapper ol.products",
+    ".products.wrapper ul.products",
+    "#amasty-shopby-product-list ol.products",
+)
+
+_MAIN_LIST_CARD_SELECTORS = (
+    "li.product-item",
+    "li.item.product",
+    "li.product",
+    ".product-item",
+)
+
+_CHROME_STRIP_SELECTORS = (
+    "header",
+    "footer",
+    "nav",
+    ".navigation",
+    ".mega-menu",
+    ".page-header",
+    ".page-footer",
+    "#header",
+    "#footer",
+    ".page-bottom",
 )
 
 SKIP_PATH_FRAGMENTS = (
@@ -304,7 +355,8 @@ def is_category_listing_url(url: str) -> bool:
     True when the seed looks like a category / listing page (not a single PDP).
 
     Indicators (path):
-      /product-category/, /category/, /catalog/category/, /collections/, …
+      /product-category/, /category/, /catalog/category/, /collections/,
+      shallow /product-range/ trees, known category slugs, …
     """
     parsed = urlparse(url or "")
     path = (parsed.path or "").lower()
@@ -315,10 +367,26 @@ def is_category_listing_url(url: str) -> bool:
     # Magento category view-by-id
     if "/catalog/category/view" in path:
         return True
+    # Magento /product-range/: shallow paths are categories; deeper
+    # product-range/family/category/product.html paths are PDPs.
+    if "/product-range/" in path:
+        segs = [s for s in path.split("/") if s]
+        if len(segs) <= 3:
+            return True
+        slug = segs[-1].removesuffix(".html") if segs else ""
+        if _KNOWN_CATEGORY_SLUG_RE.search(slug) or _KNOWN_CATEGORY_SLUG_RE.search(
+            "/" + slug
+        ):
+            return True
+    elif _KNOWN_CATEGORY_SLUG_RE.search(path):
+        return True
     qs = parse_qs(parsed.query or "")
     if qs.get("category") or qs.get("cat") or qs.get("category_id"):
         # Alone not enough — only if path isn't an obvious PDP
-        if not any(h in path for h in PRODUCT_HREF_HINTS):
+        if not (
+            any(h in path for h in PRODUCT_HREF_HINTS)
+            or _PRODUCT_PATH_P_ID_RE.search(path)
+        ):
             return True
     return False
 
@@ -381,8 +449,9 @@ def looks_like_category_listing_html(html: str) -> bool:
 
 
 _TOOLBAR_ITEMS_RE = re.compile(
-    r"(?:toolbar-amount|pages-amount|amount)[^<]{0,120}?(\d+)\s*Items?\b"
-    r"|(\d+)\s*Items?\b",
+    r"(?:toolbar-amount|pages-amount|amount)[^<]{0,160}?"
+    r"(\d+)\s*(?:</span>\s*)?(?:<[^>]+>\s*)*Items?\b"
+    r"|(\d+)\s*(?:</span>\s*)?(?:<[^>]+>\s*)*Items?\b",
     re.I | re.S,
 )
 
@@ -514,6 +583,7 @@ def expand_listing_seed_product_urls(
 
     Fetches via fetch_with_strategies, follows ?p= / pagination links, waits
     ≥1s between page requests, and stops around the toolbar Items count when known.
+    Only collects links from the main product list container.
     """
     log = logger or logging.getLogger("sentivo_extractor.product_discovery")
     seed = (seed_url or "").strip()
@@ -540,6 +610,9 @@ def expand_listing_seed_product_urls(
     seen_pages: set[str] = set()
     queue: list[str] = [seed]
     expected_items = parse_listing_items_count(initial_html) if initial_html else None
+    last_page = max_pages
+    page_size = 0
+    total_rejected: list[str] = []
     first = True
     idx = 0
 
@@ -572,6 +645,25 @@ def expand_listing_seed_product_urls(
         if expected_items is None:
             expected_items = parse_listing_items_count(html)
 
+        cards_on_page = count_main_list_product_cards(html)
+        if page_url == seed or page_size <= 0:
+            page_size = cards_on_page
+            last_page = _listing_last_page(expected_items, page_size, max_pages)
+
+        # Empty main list → stop pagination (no more product cards).
+        if cards_on_page == 0 and page_url != seed:
+            log.debug(
+                "[Seed] empty main list on %s — stopping pagination", page_url
+            )
+            break
+        if cards_on_page == 0 and page_url == seed and expected_items:
+            # Seed page with toolbar but no cards: still try extract once.
+            pass
+        elif cards_on_page == 0 and page_url == seed and not expected_items:
+            # No grid at all on seed — extract may use stripped fallback.
+            pass
+
+        before = len(product_urls)
         found = extract_products_from_listing_html(
             html,
             page_url,
@@ -584,27 +676,61 @@ def expand_listing_seed_product_urls(
         found = [
             u for u in found if (canonicalize_product_url(u) or u) != seed_key
         ]
+
+        accepted_set = set(product_urls) | set(found)
+        loose = _unscoped_candidate_urls(html, page_url)
+        for u in loose:
+            if u not in accepted_set and u not in total_rejected:
+                if is_category_listing_url(u):
+                    total_rejected.append(u)
+                elif (canonicalize_product_url(u) or u) == seed_key:
+                    continue
+                elif u not in found:
+                    total_rejected.append(u)
+
         product_urls.extend(found)
         product_urls = unique_preserve(product_urls)[:max_products]
+        new_count = len(product_urls) - before
 
         if expected_items is not None and len(product_urls) >= expected_items:
             break
 
+        # No new URLs from this page → stop.
+        if page_url != seed and new_count == 0:
+            log.debug(
+                "[Seed] no new product URLs on %s — stopping pagination", page_url
+            )
+            break
+
         for pu in discover_pagination_urls(
-            html, seed, max_pages=max_pages, stay_in_category=True
+            html, seed, max_pages=last_page, stay_in_category=True
         ):
             pk = canonicalize_product_url(pu) or pu
             if pk not in seen_pages:
                 queue.append(pu)
 
-        # Synthetic Magento ?p= when HTML has no pagination links yet.
-        if page_url == seed and len(queue) == 1 and (
+        # Synthetic Magento ?p= only through the computed last page.
+        if page_url == seed and len(queue) == 1 and last_page > 1 and (
             expected_items is None or len(product_urls) < (expected_items or 0)
         ):
-            for n in range(2, min(max_pages, 15) + 1):
+            for n in range(2, last_page + 1):
                 queue.append(_category_page_url(seed, n, param="p"))
 
-    return unique_preserve(product_urls)[:max_products]
+    product_urls = unique_preserve(product_urls)[:max_products]
+    log.info(
+        "[Seed] %s scope: toolbar_items=%s main_list_urls=%s rejected=%s",
+        seed,
+        expected_items,
+        len(product_urls),
+        len(total_rejected),
+    )
+    if total_rejected:
+        log.debug(
+            "[Seed] %s rejected sample: %s",
+            seed,
+            total_rejected[:15],
+        )
+    return product_urls
 
 
 def is_magento_products_html_url(url: str) -> bool:
@@ -736,11 +862,79 @@ def unique_preserve(urls: Iterable[str]) -> list[str]:
     return out
 
 
+def product_url_slug(url: str) -> str:
+    """
+    Product identity key: last path segment without .html.
+
+    Magento view/id URLs become ``view-id-{n}`` so they do not collide with
+    SEO slugs that happen to be numeric.
+    """
+    path = (urlparse(url or "").path or "").rstrip("/")
+    if not path:
+        return ""
+    low = path.lower()
+    last = low.rsplit("/", 1)[-1]
+    if last.endswith(".html"):
+        last = last[: -len(".html")]
+    if "/catalog/product/view/id/" in low and last.isdigit():
+        return f"view-id-{last}"
+    return last
+
+
+def product_category_path(url: str) -> str:
+    """Parent path of a product URL (listing/category membership)."""
+    path = (urlparse(url or "").path or "").rstrip("/")
+    if not path or "/" not in path.strip("/"):
+        return ""
+    parent = path.rsplit("/", 1)[0]
+    return parent.lower() if parent else ""
+
+
+def dedupe_urls_by_product_slug(
+    urls: Iterable[str],
+) -> tuple[list[str], dict[str, list[str]]]:
+    """
+    Keep the first-seen URL per product_url_slug.
+
+    Returns (canonical_urls, {canonical_url: [alternate_urls...]}).
+    Alternates are cross-listed category paths of the same product.
+    """
+    kept: list[str] = []
+    slug_to_canon: dict[str, str] = {}
+    alternates: dict[str, list[str]] = {}
+    no_slug_seen: set[str] = set()
+
+    for u in urls:
+        cu = canonicalize_product_url(u) if u else ""
+        if not cu:
+            continue
+        slug = product_url_slug(cu)
+        if not slug:
+            if cu not in no_slug_seen:
+                no_slug_seen.add(cu)
+                kept.append(cu)
+            continue
+        canon = slug_to_canon.get(slug)
+        if canon is None:
+            slug_to_canon[slug] = cu
+            kept.append(cu)
+            alternates[cu] = []
+            continue
+        if cu != canon and cu not in alternates[canon]:
+            alternates[canon].append(cu)
+
+    return kept, {k: v for k, v in alternates.items() if v}
+
+
 def _is_product_path(path: str) -> bool:
     low = (path or "").lower()
     if any(s in low for s in SKIP_PATH_FRAGMENTS):
         return False
+    if is_category_listing_url("https://example.invalid" + (low if low.startswith("/") else "/" + low)):
+        return False
     if any(h in low for h in PRODUCT_HREF_HINTS):
+        return True
+    if _PRODUCT_PATH_P_ID_RE.search(low):
         return True
     # Shopify-style /collections/x/products/y
     if "/products/" in low:
@@ -749,6 +943,141 @@ def _is_product_path(path: str) -> bool:
     if _MAGENTO_VIEW_ID_RE.search(low):
         return True
     return False
+
+
+def _main_list_root(soup: BeautifulSoup):
+    """Return the main product grid element, or None."""
+    for sel in _MAIN_LIST_CONTAINER_SELECTORS:
+        try:
+            node = soup.select_one(sel)
+        except Exception:
+            continue
+        if node is not None:
+            return node
+    return None
+
+
+def count_main_list_product_cards(html: str) -> int:
+    """Count product cards inside the main listing grid (0 if no grid)."""
+    soup = BeautifulSoup(html or "", "lxml")
+    root = _main_list_root(soup)
+    if root is None:
+        return 0
+    cards = []
+    seen_ids: set[int] = set()
+    for sel in _MAIN_LIST_CARD_SELECTORS:
+        try:
+            nodes = root.select(sel)
+        except Exception:
+            continue
+        for n in nodes:
+            i = id(n)
+            if i in seen_ids:
+                continue
+            seen_ids.add(i)
+            cards.append(n)
+    return len(cards)
+
+
+def _strip_chrome_regions(soup: BeautifulSoup) -> None:
+    """Remove header/footer/nav/mega-menu before whole-page fallback collection."""
+    for sel in _CHROME_STRIP_SELECTORS:
+        try:
+            for el in soup.select(sel):
+                el.decompose()
+        except Exception:
+            continue
+
+
+def _listing_last_page(
+    expected_items: int | None, page_size: int, max_pages: int
+) -> int:
+    """Compute last pagination page from toolbar count and cards-per-page."""
+    if expected_items is None or expected_items <= 0:
+        return max(1, max_pages)
+    if page_size <= 0:
+        return 1
+    return max(1, min(max_pages, math.ceil(expected_items / page_size)))
+
+
+def _product_id_from_card(card) -> str:
+    """Extract Magento product id from a single product card element."""
+    for el in card.select(
+        "[data-product-id], [data-price-box], input[name='product']"
+    ):
+        pid = (el.get("data-product-id") or "").strip()
+        if pid.isdigit():
+            return pid
+        box = el.get("data-price-box") or ""
+        m = re.search(r"product-id-(\d+)", box, re.I)
+        if m:
+            return m.group(1)
+        if el.name == "input":
+            val = (el.get("value") or "").strip()
+            if val.isdigit():
+                return val
+    for form in card.select(
+        "form[action], form[data-role='tocart-form'], "
+        "form[action*='/checkout/cart/add']"
+    ):
+        action = form.get("action") or ""
+        m = _MAGENTO_CART_PRODUCT_ID_RE.search(action)
+        if m:
+            return m.group(1)
+        hidden = form.select_one("input[name='product']")
+        if hidden is not None:
+            val = (hidden.get("value") or "").strip()
+            if val.isdigit():
+                return val
+    return ""
+
+
+def _unscoped_candidate_urls(html: str, base_url: str, max_links: int = 200) -> list[str]:
+    """
+    Whole-page product-/category-looking hrefs outside the main list
+    (for scope-rejection debug only).
+    """
+    soup = BeautifulSoup(html or "", "lxml")
+    host = urlparse(base_url).netloc.lower()
+    root = _main_list_root(soup)
+    found: list[str] = []
+    seen: set[str] = set()
+    for a in soup.select("a[href]"):
+        href = (a.get("href") or "").strip()
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        inside_main = False
+        if root is not None:
+            parent = a.parent
+            while parent is not None:
+                if parent is root:
+                    inside_main = True
+                    break
+                parent = getattr(parent, "parent", None)
+        if inside_main:
+            continue
+        full = canonicalize_product_url(urljoin(base_url, href))
+        if not full or urlparse(full).netloc.lower() != host:
+            continue
+        if full in seen:
+            continue
+        path = urlparse(full).path.lower()
+        if any(s in path for s in SKIP_PATH_FRAGMENTS):
+            continue
+        classes = " ".join(a.get("class") or []).lower()
+        if (
+            "product-item-link" in classes
+            or _is_woocommerce_product_href(full)
+            or _is_product_path(path)
+            or _MAGENTO_VIEW_ID_RE.search(path)
+            or is_category_listing_url(full)
+            or ("/product-range/" in path and path.endswith(".html"))
+        ):
+            seen.add(full)
+            found.append(full)
+            if len(found) >= max_links:
+                break
+    return found
 
 
 def _origin_of(url: str) -> str:
@@ -762,96 +1091,110 @@ def discover_magento_from_category_html(
     max_links: int = 500,
 ) -> list[str]:
     """
-    Magento category/listing grids often omit product hrefs and only expose
-    product IDs (data-product-id / add-to-cart forms). Build crawlable PDP URLs.
+    Magento category/listing grids: collect product-item-link hrefs from the
+    main list. When a card has no SEO href, fall back to view/id from that
+    card only (never whole-HTML regex; drop view/id when SEO URL exists).
     """
     soup = BeautifulSoup(html or "", "lxml")
     origin = _origin_of(base_url)
     host = urlparse(base_url).netloc.lower()
     found: list[str] = []
     seen: set[str] = set()
+    ids_with_seo: set[str] = set()
 
-    def _add(url: str) -> bool:
+    root = _main_list_root(soup)
+    scope = root if root is not None else soup
+
+    link_sels = (
+        "ol.products li.product-item a.product-item-link",
+        "li.product-item a.product-item-link",
+        "a.product-item-link",
+        ".product-item-name a[href]",
+        ".product-item a.product-item-photo",
+        ".product.name a[href]",
+    )
+
+    def _add_seo(url: str) -> bool:
         cu = canonicalize_product_url(url)
         if not cu or cu in seen:
             return False
         if urlparse(cu).netloc.lower() != host:
             return False
-        if not _is_product_path(urlparse(cu).path):
+        path = urlparse(cu).path.lower()
+        if any(s in path for s in SKIP_PATH_FRAGMENTS):
             return False
+        if is_category_listing_url(cu):
+            return False
+        # Magento SEO URLs from product cards may lack /products/ hints.
         seen.add(cu)
         found.append(cu)
         return len(found) >= max_links
 
-    # 1) Real product links inside Magento listing cards (when present)
-    for a in soup.select(
-        "a.product-item-link, .product-item-name a[href], "
-        ".product-item a.product-item-photo, .product.name a[href]"
-    ):
-        href = (a.get("href") or "").strip()
-        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+    # 1) SEO / photo links inside the main list (or whole soup if no container)
+    for sel in link_sels:
+        try:
+            nodes = scope.select(sel)
+        except Exception:
             continue
-        full = urljoin(base_url, href)
-        path = urlparse(full).path.lower()
-        if any(s in path for s in SKIP_PATH_FRAGMENTS):
+        for a in nodes:
+            href = (a.get("href") or "").strip()
+            if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+                continue
+            if _add_seo(urljoin(base_url, href)):
+                return found
+
+    # 2) Per-card view/id only when that card has no canonical SEO link
+    cards: list = []
+    seen_card_ids: set[int] = set()
+    for sel in _MAIN_LIST_CARD_SELECTORS:
+        try:
+            nodes = scope.select(sel)
+        except Exception:
             continue
-        cu = canonicalize_product_url(full)
-        if not cu or urlparse(cu).netloc.lower() != host or cu in seen:
+        for n in nodes:
+            i = id(n)
+            if i in seen_card_ids:
+                continue
+            seen_card_ids.add(i)
+            cards.append(n)
+
+    for card in cards:
+        seo_href = ""
+        for a in card.select(
+            "a.product-item-link[href], .product-item-name a[href], "
+            "a.product-item-photo[href]"
+        ):
+            href = (a.get("href") or "").strip()
+            if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+                continue
+            cu = canonicalize_product_url(urljoin(base_url, href))
+            if not cu or is_category_listing_url(cu):
+                continue
+            if any(s in urlparse(cu).path.lower() for s in SKIP_PATH_FRAGMENTS):
+                continue
+            seo_href = cu
+            break
+
+        pid = _product_id_from_card(card)
+        if seo_href:
+            if pid:
+                ids_with_seo.add(pid)
             continue
-        # Magento SEO URLs from product cards may lack /products/ hints.
+        if not pid or pid in ids_with_seo:
+            continue
+        view_url = f"{origin}/catalog/product/view/id/{pid}"
+        cu = canonicalize_product_url(view_url)
+        if not cu or cu in seen:
+            continue
+        if urlparse(cu).netloc.lower() != host:
+            continue
         seen.add(cu)
         found.append(cu)
         if len(found) >= max_links:
-            return found
-
-    # 2) Product IDs from listing grid -> /catalog/product/view/id/{id}
-    product_ids: list[str] = []
-    seen_ids: set[str] = set()
-
-    def _push_id(pid: str) -> None:
-        pid = str(pid or "").strip()
-        if not pid.isdigit() or pid in seen_ids:
-            return
-        seen_ids.add(pid)
-        product_ids.append(pid)
-
-    for el in soup.select(
-        ".product-item [data-product-id], .product-item [data-price-box], "
-        ".price-box[data-product-id], .product-item input[name='product']"
-    ):
-        pid = el.get("data-product-id") or ""
-        if not pid:
-            box = el.get("data-price-box") or ""
-            m = re.search(r"product-id-(\d+)", box, re.I)
-            if m:
-                pid = m.group(1)
-        if not pid and el.name == "input":
-            pid = el.get("value") or ""
-        _push_id(pid)
-
-    for form in soup.select(
-        ".product-item form[action], form[data-role='tocart-form'], "
-        "form[action*='/checkout/cart/add']"
-    ):
-        action = form.get("action") or ""
-        m = _MAGENTO_CART_PRODUCT_ID_RE.search(action)
-        if m:
-            _push_id(m.group(1))
-        hidden = form.select_one("input[name='product']")
-        if hidden is not None:
-            _push_id(hidden.get("value") or "")
-
-    for m in _MAGENTO_CART_PRODUCT_ID_RE.finditer(html or ""):
-        _push_id(m.group(1))
-    for m in _MAGENTO_VIEW_ID_RE.finditer(html or ""):
-        _push_id(m.group(1))
-
-    for pid in product_ids:
-        view_url = f"{origin}/catalog/product/view/id/{pid}"
-        if _add(view_url):
             break
 
     return found
+
 
 def discover_from_html(
     html: str,
@@ -863,6 +1206,28 @@ def discover_from_html(
     found: list[str] = []
     seen: set[str] = set()
 
+    def _collect(anchors) -> None:
+        for a in anchors:
+            href = (a.get("href") or "").strip()
+            if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+                continue
+            full = canonicalize_product_url(urljoin(base_url, href))
+            if not full:
+                continue
+            if not _same_site_host(full, base_url):
+                continue
+            path = urlparse(full).path
+            if is_category_listing_url(full):
+                continue
+            if not (_is_product_path(path) or _is_woocommerce_product_href(full)):
+                continue
+            if full in seen:
+                continue
+            seen.add(full)
+            found.append(full)
+            if len(found) >= max_links:
+                return
+
     anchors = []
     if card_selector:
         try:
@@ -870,45 +1235,35 @@ def discover_from_html(
                 anchors.extend(card.select("a[href]"))
         except Exception:
             anchors = []
-    if not anchors:
-        # Prefer product-card-ish containers first
+
+    root = _main_list_root(soup)
+    if not anchors and root is not None:
         for sel in (
-            "ul.products li a.woocommerce-loop-product__link",
-            "a.woocommerce-loop-product__link",
-            ".product-card a[href]",
-            ".product-item a[href]",
-            ".product a[href]",
+            "li.product-item a.product-item-link",
+            "li.product-item a[href]",
+            "li.product a.woocommerce-loop-product__link",
             "li.product a[href]",
-            ".grid-product a[href]",
-            "a[href]",
+            "a.product-item-link",
+            "a.woocommerce-loop-product__link",
         ):
             try:
-                anchors = soup.select(sel)
+                anchors = root.select(sel)
             except Exception:
                 continue
-            if anchors and sel != "a[href]":
+            if anchors:
                 break
 
-    for a in anchors:
-        href = (a.get("href") or "").strip()
-        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
-            continue
-        full = canonicalize_product_url(urljoin(base_url, href))
-        if not full:
-            continue
-        if not _same_site_host(full, base_url):
-            continue
-        path = urlparse(full).path
-        if is_category_listing_url(full):
-            continue
-        if not (_is_product_path(path) or _is_woocommerce_product_href(full)):
-            continue
-        if full in seen:
-            continue
-        seen.add(full)
-        found.append(full)
-        if len(found) >= max_links:
-            break
+    if anchors:
+        _collect(anchors)
+        return found
+
+    # No main list container: strip chrome, then whole-page a[href].
+    _strip_chrome_regions(soup)
+    try:
+        anchors = soup.select("a[href]")
+    except Exception:
+        anchors = []
+    _collect(anchors)
     return found
 
 
@@ -980,66 +1335,94 @@ def extract_products_from_listing_html(
     max_links: int = 500,
     card_selector: str | None = None,
 ) -> list[str]:
-    """Collect product PDP URLs from a category / listing HTML page."""
-    found = discover_from_html(
-        html, base_url, max_links=max_links, card_selector=card_selector
-    )
+    """
+    Collect product PDP URLs from a category / listing HTML page.
+
+    Prefers the main product list container. Whole-page fallback only when no
+    container exists (chrome stripped). Magento view/id URLs only from cards
+    that lack an SEO link.
+    """
+    soup = BeautifulSoup(html or "", "lxml")
+    root = _main_list_root(soup)
+    found: list[str] = []
+
     low = (html or "").lower()
     if "product-item" in low or "product-item-link" in low:
         found.extend(
             discover_magento_from_category_html(html, base_url, max_links=max_links)
         )
-    # WooCommerce / generic product cards (path may be /product/slug)
-    soup = BeautifulSoup(html or "", "lxml")
+
+    if len(found) < max_links:
+        found.extend(
+            discover_from_html(
+                html, base_url, max_links=max_links, card_selector=card_selector
+            )
+        )
+
+    found = unique_preserve(found)
     seen = set(found)
+
+    # WooCommerce / Magento links scoped to the main list when present
+    scope = root if root is not None else None
     woo_selectors = (
+        "li.product-item a.product-item-link",
         "ul.products li a.woocommerce-loop-product__link",
+        "ul.products li.product a.woocommerce-loop-product__link",
         "ul.products li.product a[href]",
-        "li.product a[href]",
-        ".type-product a[href]",
+        "li.product a.woocommerce-loop-product__link",
         "a.woocommerce-loop-product__link[href]",
         "a.woocommerce-LoopProduct-link[href]",
         "a.product-item-link[href]",
     )
-    for sel in woo_selectors:
-        try:
-            nodes = soup.select(sel)
-        except Exception:
-            continue
-        for a in nodes:
-            href = (a.get("href") or "").strip()
-            if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+    if scope is not None:
+        for sel in woo_selectors:
+            try:
+                nodes = scope.select(sel)
+            except Exception:
                 continue
-            full = canonicalize_product_url(urljoin(base_url, href))
-            if not full or not _same_site_host(full, base_url):
-                continue
-            path = urlparse(full).path.lower()
-            if any(s in path for s in SKIP_PATH_FRAGMENTS):
-                continue
-            if is_category_listing_url(full):
-                continue
-            if full in seen:
-                continue
-            if canonicalize_product_url(full) == canonicalize_product_url(base_url):
-                continue
-            if (
-                _is_woocommerce_product_href(full)
-                or _is_product_path(path)
-                or path.count("/") >= 1
-            ):
-                seen.add(full)
-                found.append(full)
-                if len(found) >= max_links:
-                    return unique_preserve(found)[:max_links]
-
-    # Fallback: any same-site <a href> whose path contains /product/ (not category)
-    if len(found) < max_links:
-        for a in soup.select("a[href]"):
+            for a in nodes:
+                href = (a.get("href") or "").strip()
+                if not href or href.startswith(
+                    ("#", "mailto:", "tel:", "javascript:")
+                ):
+                    continue
+                full = canonicalize_product_url(urljoin(base_url, href))
+                if not full or not _same_site_host(full, base_url):
+                    continue
+                path = urlparse(full).path.lower()
+                if any(s in path for s in SKIP_PATH_FRAGMENTS):
+                    continue
+                if is_category_listing_url(full):
+                    continue
+                if full in seen:
+                    continue
+                if canonicalize_product_url(full) == canonicalize_product_url(base_url):
+                    continue
+                # Inside main list: accept card links even without /product/ hint
+                # (Magento SEO paths).
+                if (
+                    _is_woocommerce_product_href(full)
+                    or _is_product_path(path)
+                    or "product-item-link" in " ".join(a.get("class") or []).lower()
+                    or path.count("/") >= 1
+                ):
+                    seen.add(full)
+                    found.append(full)
+                    if len(found) >= max_links:
+                        return unique_preserve(found)[:max_links]
+    else:
+        # No container: chrome-stripped whole-page /product/ links only
+        fb_soup = BeautifulSoup(html or "", "lxml")
+        _strip_chrome_regions(fb_soup)
+        for a in fb_soup.select("a[href]"):
             href = (a.get("href") or "").strip()
             if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
                 continue
             absolute = urljoin(base_url, href)
-            if not _is_woocommerce_product_href(absolute):
+            if not (
+                _is_woocommerce_product_href(absolute)
+                or _is_product_path(urlparse(absolute).path)
+            ):
                 continue
             full = canonicalize_product_url(absolute)
             if not full or not _same_site_host(full, base_url):

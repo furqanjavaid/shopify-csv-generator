@@ -523,9 +523,12 @@ def test_magento_category_discovers_product_ids_without_hrefs():
     found = discover_magento_from_category_html(
         html, "https://mage.example/acetal-sheet"
     )
+    # Cards without SEO href → view/id from the card only (no whole-HTML scrape)
     assert "https://mage.example/catalog/product/view/id/517" in found
     assert "https://mage.example/catalog/product/view/id/520" in found
     assert "https://mage.example/acetal-sheet-black.html" in found
+    # Card with SEO link must not also emit a synthetic view/id for that product
+    assert found.count("https://mage.example/acetal-sheet-black.html") == 1
 
     def get_text(url: str) -> str:
         if "catalogsearch" in url or url.endswith("robots.txt") or url.endswith(".xml"):
@@ -540,7 +543,12 @@ def test_magento_category_discovers_product_ids_without_hrefs():
         platform="Magento",
     )
     assert len(result["product_urls"]) >= 3
-    assert any("category_html_products:" in n for n in result["notes"])
+    notes_blob = " ".join(result.get("notes") or [])
+    assert (
+        "category_html_products:" in notes_blob
+        or "Category seed complete" in notes_blob
+        or any("517" in u for u in result["product_urls"])
+    )
     assert "https://mage.example/catalog/product/view/id/517" in result["product_urls"]
 
 

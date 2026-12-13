@@ -61,6 +61,7 @@ from sentivo_extractor.core.product_discovery import (
     classify_seed_page,
     clear_sitemap_failure_cache,
     count_same_domain_html_product_links,
+    dedupe_urls_by_product_slug,
     discover_category_seed_products,
     discover_domain_products,
     expand_listing_seed_product_urls,
@@ -72,6 +73,8 @@ from sentivo_extractor.core.product_discovery import (
     is_magento_products_html_url,
     looks_like_category_listing_html,
     looks_like_magento_products_category_page,
+    product_category_path,
+    product_url_slug,
     unique_preserve,
 )
 from sentivo_extractor.core.production_validation import (
@@ -278,6 +281,8 @@ class UniversalCrawler:
         )
 
         product_urls = self._discover_all(seeds)
+        # Cross-listed Magento SEO paths share a slug — fetch each product once.
+        product_urls = self._dedupe_discovered_by_slug(product_urls)
         # Pilot: hard-cap per domain after discovery
         if self.pilot:
             product_urls = self._limit_urls_per_domain(product_urls, self.pilot_size)
@@ -1509,7 +1514,9 @@ class UniversalCrawler:
                         self._failed_reasons.append((url, reason))
                         continue
                     for pu in found:
-                        self._url_meta[pu] = meta
+                        # Per-URL copy so slug-dedupe memberships do not leak
+                        # across products that share the same seed meta object.
+                        self._url_meta[pu] = dict(meta)
                     urls.extend(found)
                     per_domain_count[domain] += len(found)
                     continue
@@ -1529,7 +1536,7 @@ class UniversalCrawler:
                     "Direct extract (non-homepage seed) — skip crawl: %s", cu
                 )
                 urls.append(cu)
-                self._url_meta[cu] = meta
+                self._url_meta[cu] = dict(meta)
                 per_domain_count[domain] += 1
                 continue
 
@@ -1587,7 +1594,7 @@ class UniversalCrawler:
                     for pu in found:
                         DecisionCoordinator.remember_platform(pu, "WooCommerce")
                 for pu in found:
-                    self._url_meta[pu] = meta
+                    self._url_meta[pu] = dict(meta)
                 urls.extend(found)
                 per_domain_count[domain] += len(found)
             except Exception as exc:
@@ -1596,6 +1603,59 @@ class UniversalCrawler:
                 self._failed_reasons.append((url, reason))
 
         return unique_preserve(urls)
+
+    def _dedupe_discovered_by_slug(self, urls: list[str]) -> list[str]:
+        """
+        Before PDP fetch: one URL per product slug (last path segment).
+
+        Keeps the first-seen URL; records other category paths as
+        category_memberships on that URL's seed meta.
+        """
+        before = len(urls)
+        kept, alternates = dedupe_urls_by_product_slug(urls)
+        dropped_total = 0
+        for canon, alts in alternates.items():
+            meta = dict(self._url_meta.get(canon) or {})
+            memberships = list(meta.get("category_memberships") or [])
+            first_cat = product_category_path(canon)
+            if first_cat and first_cat not in memberships:
+                memberships.append(first_cat)
+            for alt in alts:
+                dropped_total += 1
+                cat = product_category_path(alt)
+                if cat and cat not in memberships:
+                    memberships.append(cat)
+                self.logger.info(
+                    "[Dedupe] slug=%s keep=%s extra_category=%s (dropped %s)",
+                    product_url_slug(canon),
+                    canon,
+                    cat or alt,
+                    alt,
+                )
+                # Preserve any seed tags from the dropped listing URL.
+                alt_meta = self._url_meta.get(alt) or {}
+                if alt_meta.get("tags"):
+                    tags = list(meta.get("tags") or [])
+                    for t in alt_meta["tags"]:
+                        if t not in tags:
+                            tags.append(t)
+                    meta["tags"] = tags
+            meta["category_memberships"] = memberships
+            self._url_meta[canon] = meta
+
+        if dropped_total:
+            self.logger.info(
+                "[Dedupe] by product slug: %s URLs → %s PDPs "
+                "(%s cross-listed duplicates skipped before fetch)",
+                before,
+                len(kept),
+                dropped_total,
+            )
+            print(
+                f"Slug dedupe: {before} URLs → {len(kept)} PDPs "
+                f"({dropped_total} cross-listed skipped)"
+            )
+        return kept
 
     def _dedupe_products(self, products: list[dict[str, Any]]) -> list[dict[str, Any]]:
         best: dict[str, dict[str, Any]] = {}

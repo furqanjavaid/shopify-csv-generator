@@ -174,23 +174,18 @@ def _origin(url: str) -> str:
 
 
 def _raw_requests_get(url: str, *, timeout: float = 12.0) -> tuple[int | None, str]:
-    """Plain requests GET (no cloudscraper) — used for anti-bot probes."""
+    """Strategy-aware GET (no cloudscraper) — used for anti-bot probes."""
     try:
-        import requests
+        from sentivo_extractor.core.http_client import fetch_with_strategies
 
-        resp = requests.get(
+        resp = fetch_with_strategies(
             url,
             timeout=timeout,
-            allow_redirects=True,
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/120.0.0.0 Safari/537.36"
-                )
-            },
+            raise_for_status=False,
         )
-        return resp.status_code, str(resp.text or "")
+        return getattr(resp, "status_code", None), str(
+            getattr(resp, "text", None) or ""
+        )
     except Exception as exc:
         resp = getattr(exc, "response", None)
         if resp is not None:
@@ -230,8 +225,17 @@ def _http_probe(
             return status, ""
     if session is not None:
         try:
-            resp = session.get(url, timeout=timeout, allow_redirects=True)
-            return resp.status_code, str(resp.text or "")
+            from sentivo_extractor.core.http_client import fetch_with_strategies
+
+            resp = fetch_with_strategies(
+                url,
+                session=session,
+                timeout=timeout,
+                raise_for_status=False,
+            )
+            return getattr(resp, "status_code", None), str(
+                getattr(resp, "text", None) or ""
+            )
         except Exception as exc:
             resp = getattr(exc, "response", None)
             if resp is not None:
