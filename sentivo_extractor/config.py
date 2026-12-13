@@ -172,10 +172,7 @@ def screenshots_folder(domain: str, date: Optional[str] = None) -> str:
 
 
 def migrate_old_data() -> dict:
-    """
-    Ensure master structure exists. Lead-engine DB/log migration removed.
-    Returns a summary dict.
-    """
+    """Ensure master structure exists. Returns a summary dict."""
     master = ensure_master_structure()
     return {"copied": [], "skipped": [], "master": master}
 

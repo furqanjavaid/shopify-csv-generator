@@ -1047,7 +1047,7 @@ def _safe_goto(page, target: str, timeout: int = 15000) -> bool:
 
 def collect_homepage_deep_seo(page) -> dict[str, Any]:
     """
-    Homepage deep SEO / technical checks (ported from lead-engine auditor).
+    Homepage deep SEO / technical checks.
     Covers: H1 quality, image alt, lazy loading, schema, OG tags, robots, link list.
     """
     try:
@@ -1568,7 +1568,7 @@ def run_playwright_audit(
         "contact_found": False,
         "extra_pages_crawled": [],
         "screenshots": {},
-        # Deep SEO (merged from former lead-engine auditor)
+        # Deep SEO / technical checks
         "seo_h1_count": 0,
         "seo_h1_is_logo": False,
         "seo_total_images": 0,
@@ -2519,7 +2519,7 @@ def build_report_findings(raw: dict, base_url: str) -> list[dict]:
         status="pass" if not mismatches else "fail",
     ))
 
-    # ── Deep SEO findings (merged from former lead-engine auditor) ──
+    # ── Deep SEO findings ──
     h1_count = int(raw.get("seo_h1_count") or (1 if raw.get("has_h1") else 0))
     h1_logo = bool(raw.get("seo_h1_is_logo"))
     h1_ok = h1_count == 1 and not h1_logo and bool(raw.get("h1_has_content"))
