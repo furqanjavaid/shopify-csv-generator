@@ -113,19 +113,21 @@ def _strip_supplier_from_prose(text: str, name: str, neutral: str) -> tuple[str,
         return text, 0
     esc = re.escape(name)
     total = 0
-    # at/from/by <name>
+    # Prefer preserving preposition: "at Door Spares" → "at our store"
     for pat, repl in (
-        (rf"\b(?:at|from|by)\s+{esc}\b", rf"{neutral}"),
+        (rf"\b(at|from|by)\s+{esc}\b", rf"\1 {neutral}"),
         (rf"\b{esc}\b", ""),
     ):
         text, n = _apply_regex_to_text(text, pat, repl)
         total += n
-    if total and "<" not in text:
-        text = _tidy_whitespace(text)
-    elif total:
-        # HTML: collapse leftover spaces between tags/text
+    if total:
+        # Tidy orphaned punctuation / double spaces (plain text and HTML text nodes)
         text = re.sub(r" {2,}", " ", text)
+        text = re.sub(r"\s+([,.;:!?])", r"\1", text)
+        text = re.sub(r"\(\s*\)", "", text)
         text = re.sub(r">\s+<", "><", text)
+        if "<" not in text:
+            text = text.strip()
     return text, total
 
 
@@ -283,19 +285,17 @@ def apply_postprocess(
     neutral = str(
         (rules.get("supplier_neutral_phrase") or rules.get("neutral_phrase") or "our store")
     ).strip() or "our store"
+    # Strip supplier names from prose fields only — Vendor is handled below.
     for name in supplier_names:
         for product in out:
             for field, key in (
                 ("Title", "title"),
                 ("Body (HTML)", "description_html"),
-                ("Vendor", "vendor"),
             ):
                 before = str(product.get(key) or "")
                 after, n = _strip_supplier_from_prose(before, name, neutral)
                 if n:
                     product[key] = after
-                    if key == "vendor":
-                        product["brand"] = after
                     record(field, before, after, n)
             for img in product.get("images") or []:
                 if not isinstance(img, dict):
@@ -325,12 +325,16 @@ def apply_postprocess(
                 product["description_html"] = after
                 record("Body (HTML) link_rewrite", before[:80], after[:80], n)
 
-    # vendor_map + derive
+    # vendor_map + derive (before blanking supplier vendors)
     vendor_map = rules.get("vendor_map") or {}
     if not isinstance(vendor_map, dict):
         vendor_map = {}
     unresolved: list[str] = []
     supplier_lower = {n.lower() for n in supplier_names}
+    # Brands usable for title-prefix matching — exclude supplier names
+    derive_brands = [
+        b for b in known_brands if b.lower() not in supplier_lower and len(b) >= 2
+    ]
     for product in out:
         vendor = str(product.get("vendor") or product.get("brand") or "").strip()
         mapped = None
@@ -344,27 +348,39 @@ def apply_postprocess(
             product["vendor"] = mapped
             product["brand"] = mapped
             continue
-        # If vendor contains a supplier name (or equals one), derive brand
+        # If vendor contains/equals a supplier name, derive real brand
         vendor_is_supplier = any(
-            s and (s in vendor.lower() or vendor.lower() == s) for s in supplier_lower
+            s and (vendor.lower() == s or s in vendor.lower()) for s in supplier_lower
         )
-        if vendor_is_supplier or (
-            supplier_names and any(s.lower() == vendor.lower() for s in supplier_names)
-        ):
+        if vendor_is_supplier:
             brand = str(product.get("brand") or "").strip()
             if brand and brand.lower() not in supplier_lower:
                 product["vendor"] = brand
                 record("Vendor", vendor, brand, 1)
             else:
-                derived = _brand_from_title(str(product.get("title") or ""), known_brands)
+                derived = _brand_from_title(
+                    str(product.get("title") or ""), derive_brands
+                )
                 if derived and derived.lower() not in supplier_lower:
                     product["vendor"] = derived
                     product["brand"] = derived
                     record("Vendor", vendor, derived, 1)
                 else:
                     product["vendor"] = ""
+                    product["brand"] = ""
                     record("Vendor", vendor, "", 1)
                     unresolved.append(str(product.get("handle") or ""))
+        elif supplier_names:
+            # Also strip accidental supplier substrings left in non-supplier vendors
+            before = vendor
+            after = before
+            n_total = 0
+            for name in supplier_names:
+                after, n = _strip_supplier_from_prose(after, name, neutral)
+                n_total += n
+            if n_total and after != before:
+                product["vendor"] = after
+                record("Vendor", before, after, n_total)
 
     if blank_tags(rules):
         for product in out:
