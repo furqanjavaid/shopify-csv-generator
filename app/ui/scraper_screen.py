@@ -62,7 +62,7 @@ LOG_COLOR_INFO = "#8B7340"
 LOG_COLOR_WARN = "#E88C00"
 LOG_COLOR_ERROR = "#CC3333"
 LOG_MIN_HEIGHT = 160
-SEED_URL_PLACEHOLDER = "https://your-store.com/collections/all"
+SEED_URL_PLACEHOLDER = "https://www.example-store.com/collections/all"
 
 PILOT_OUTPUT_BUTTONS = (
     ("Open output folder", "folder"),
@@ -1352,7 +1352,7 @@ class ScraperScreen(ctk.CTkFrame):
         if self._running or self._reprocessing:
             return
         folder = filedialog.askdirectory(
-            title="Select domain output folder (e.g. directplastics)",
+            title="Select domain output folder (e.g. example-store)",
             initialdir=self._output_folder or str(DEFAULT_OUTPUT_DIR),
         )
         if not folder:
@@ -1637,7 +1637,7 @@ class ScraperScreen(ctk.CTkFrame):
                 str((seed_urls[0] or {}).get("url") or "")
             )
             domain_dir = ensure_domain_dir(out_dir, domain_key)
-            input_csv = out_dir / "hashim_websites.csv"
+            input_csv = out_dir / "seed_urls.csv"
 
             with input_csv.open("w", newline="", encoding="utf-8") as f:
                 writer = csv.DictWriter(

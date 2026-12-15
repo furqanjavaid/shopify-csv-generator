@@ -21,7 +21,7 @@ def domain_folder_name(url_or_host: str) -> str:
     """
     First DNS label of the host for folder naming.
 
-    'https://www.directplastics.co.uk/x' → 'directplastics'
+    'https://www.example-store.com/x' → 'example-store'
     'shop.example.com' → 'shop'
     """
     text = (url_or_host or "").strip()
@@ -39,12 +39,12 @@ def domain_folder_name(url_or_host: str) -> str:
 
 
 def domain_output_dir(base_dir: Path | str, domain_key: str) -> Path:
-    """base/directplastics"""
+    """base/example-store"""
     return Path(base_dir) / domain_key
 
 
 def prefixed_filename(domain_key: str, filename: str) -> str:
-    """directplastics_shopify_import.csv"""
+    """example-store_shopify_import.csv"""
     name = Path(filename).name
     prefix = f"{domain_key}_"
     if name.startswith(prefix):
@@ -57,7 +57,7 @@ def domain_artifact_path(
     domain_key: str,
     filename: str,
 ) -> Path:
-    """base/directplastics/directplastics_shopify_import.csv"""
+    """base/example-store/example-store_shopify_import.csv"""
     return domain_output_dir(base_dir, domain_key) / prefixed_filename(
         domain_key, filename
     )

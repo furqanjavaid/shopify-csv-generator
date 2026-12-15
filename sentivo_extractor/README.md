@@ -6,7 +6,7 @@ Modular pipeline: **audit → pilot QA → full extract**.
 
 ```bash
 python -m sentivo_extractor extract \
-  --input input/hashim_websites.csv \
+  --input input/seed_urls.csv \
   --output output/pilot/ \
   --use-playwright true \
   --pilot true \
@@ -21,7 +21,7 @@ python -m sentivo_extractor extract \
 
 ```bash
 python -m sentivo_extractor extract \
-  --input input/hashim_websites.csv \
+  --input input/seed_urls.csv \
   --output output/ \
   --use-playwright true \
   --max-products-per-domain 500 \
@@ -31,7 +31,7 @@ python -m sentivo_extractor extract \
 ## Audit
 
 ```bash
-python -m sentivo_extractor audit --input input/hashim_websites.csv --output output/audit/
+python -m sentivo_extractor audit --input input/seed_urls.csv --output output/audit/
 ```
 
 ## QA outputs

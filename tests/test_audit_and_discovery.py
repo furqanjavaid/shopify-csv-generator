@@ -22,7 +22,7 @@ def test_extended_csv_columns():
 
     csv_text = (
         "url,type,department,source_name,vendor,product_type,tags,currency,expected_count,priority\n"
-        "https://a.example/p/1,product,Panels,Hashim,Acme,Sheet,\"tag1, tag2\",GBP,10,high\n"
+        "https://a.example/p/1,product,Panels,VendorCo,Acme,Sheet,\"tag1, tag2\",GBP,10,high\n"
     )
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "seeds.csv"

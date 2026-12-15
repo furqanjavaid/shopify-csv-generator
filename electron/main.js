@@ -225,7 +225,7 @@ function ensurePython() {
 
 function writeSeedCsv(outputFolder, urls) {
   fs.mkdirSync(outputFolder, { recursive: true });
-  const csvPath = path.join(outputFolder, "hashim_websites.csv");
+  const csvPath = path.join(outputFolder, "seed_urls.csv");
   const lines = ["url,type,department"];
   for (const raw of urls) {
     const url = String(raw || "").trim();
