@@ -391,10 +391,12 @@ def rebuild(
     else:
         final_path = csv_path
 
+    failed_path = out_dir / prefixed_filename(domain_key, "failed_products.csv")
+    export_failed_csv(failed, failed_path)
     if failed:
-        failed_path = out_dir / prefixed_filename(domain_key, "failed_products.csv")
-        export_failed_csv(failed, failed_path)
         print(f"  failed products → {failed_path}")
+    else:
+        print(f"  failed products cleared → {failed_path}")
 
     # Validation / preimport reports
     try:
