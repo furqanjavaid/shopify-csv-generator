@@ -474,7 +474,7 @@ class DecisionCoordinator:
             missing=missing_for_report,
             methods_attempted=methods_attempted,
         )
-        pipeline._log_field_sources(sources)  # noqa: SLF001
+        pipeline._log_field_sources(sources, values)  # noqa: SLF001
 
         # Prefer product after image engine (values may lack images Magento DOM missed).
         still_missing = [

@@ -272,7 +272,7 @@ class PDPExtractionPipeline:
             methods_attempted=methods_attempted,
         )
 
-        self._log_field_sources(sources)
+        self._log_field_sources(sources, values)
 
         still_missing = self._missing_required(values)
         # After fallbacks, blank price is allowed — never emit 0.00.
@@ -1180,8 +1180,35 @@ class PDPExtractionPipeline:
             "recommended_confidence": max(confidences.values()) if confidences else 0.0,
         }
 
-    def _log_field_sources(self, sources: dict[str, str]) -> None:
+    @staticmethod
+    def _format_field_log_value(value: Any, *, max_len: int = 80) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, list):
+            if not value:
+                return "[]"
+            if all(isinstance(x, dict) for x in value):
+                text = f"{len(value)} item(s)"
+            else:
+                text = ", ".join(str(x) for x in value[:5])
+                if len(value) > 5:
+                    text += f" (+{len(value) - 5} more)"
+        elif isinstance(value, dict):
+            text = str(value)
+        else:
+            text = str(value).replace("\n", " ").strip()
+        if len(text) > max_len:
+            return text[: max_len - 3] + "..."
+        return text
+
+    def _log_field_sources(
+        self,
+        sources: dict[str, str],
+        values: dict[str, Any] | None = None,
+    ) -> None:
+        values = values or {}
         for key, label in LOG_FIELD_LABELS:
             src = sources.get(key, "missing")
             if src != "missing":
-                self.logger.info("%s: %s", label, src)
+                rendered = self._format_field_log_value(values.get(key))
+                self.logger.info("%s=%s source=%s", label, rendered, src)
