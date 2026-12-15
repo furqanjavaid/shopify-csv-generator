@@ -718,6 +718,35 @@ class UniversalCrawler:
             coverage_rows=coverage_rows,
         )
 
+        if bool(self.options.get("download_datasheets")):
+            try:
+                from sentivo_extractor.core.datasheets import (
+                    download_datasheets,
+                    write_datasheet_map,
+                )
+
+                for key, domain_dir in self._domain_dirs.items():
+                    d_products = [
+                        p
+                        for p in products
+                        if self._product_domain_key(p) == key
+                    ]
+                    rows = download_datasheets(
+                        d_products,
+                        domain_dir,
+                        self.http,
+                        delay_sec=float(self.options.get("delay") or 1.0),
+                        cache_dir=domain_dir / "http_cache" / "datasheets",
+                    )
+                    write_datasheet_map(
+                        self._artifact(key, "datasheet_map.csv"), rows
+                    )
+                    self.logger.info(
+                        "Datasheets %s: %s row(s)", key, len(rows)
+                    )
+            except Exception as exc:  # noqa: BLE001
+                self.logger.warning("Datasheet download failed: %s", exc)
+
         print_failure_groups(self.bug_report.records)
         self._print_summary(summary)
 

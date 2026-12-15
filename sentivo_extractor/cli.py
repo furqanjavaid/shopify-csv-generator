@@ -67,6 +67,11 @@ def _add_common_args(p: argparse.ArgumentParser) -> None:
             "failed_urls / gaps (default: false)"
         ),
     )
+    p.add_argument(
+        "--download-datasheets",
+        default="false",
+        help="true/false — download Body/downloads PDF datasheets (default: false)",
+    )
     p.add_argument("--check-image-urls", default="false", help="true/false")
     p.add_argument(
         "--verify-product-images",
@@ -126,6 +131,9 @@ def _options_from_args(args: argparse.Namespace) -> dict:
         "rules": str(getattr(args, "rules", "") or "").strip() or None,
         "scrape_missing_only": _parse_bool(
             getattr(args, "scrape_missing_only", "false")
+        ),
+        "download_datasheets": _parse_bool(
+            getattr(args, "download_datasheets", "false")
         ),
         "check_image_urls": _parse_bool(getattr(args, "check_image_urls", "false")),
         "verify_product_images": _parse_bool(
@@ -302,6 +310,8 @@ def run_cli(argv: list[str] | None = None) -> int:
         "site-health",
         "rebuild",
         "scrape-missing",
+        "extract-ex-vat",
+        "download-datasheets",
     ):
         command = argv.pop(0)
 
@@ -314,6 +324,18 @@ def run_cli(argv: list[str] | None = None) -> int:
         from sentivo_extractor.scripts.scrape_missing import main as scrape_missing_main
 
         return scrape_missing_main(argv)
+    if command == "extract-ex-vat":
+        from sentivo_extractor.scripts.extract_ex_vat_prices import (
+            main as extract_ex_vat_main,
+        )
+
+        return extract_ex_vat_main(argv)
+    if command == "download-datasheets":
+        from sentivo_extractor.scripts.download_datasheets import (
+            main as download_datasheets_main,
+        )
+
+        return download_datasheets_main(argv)
     if command:
         focused = argparse.ArgumentParser(description=f"sentivo_extractor {command}")
         _add_common_args(focused)
