@@ -6,11 +6,14 @@ const path = require("path");
 const readline = require("readline");
 
 // ── Hot reload (development only)
+// electron-reload expects options.electron to be a filesystem path string.
+// Inside the main process, require("electron") is the API object — passing it
+// makes fs.existsSync(non-string) and triggers Node DEP0187.
 if (!app.isPackaged) {
   try {
-    require('electron-reload')(__dirname, {
-      electron: require('electron'),
-      hardResetMethod: 'exit'
+    require("electron-reload")(__dirname, {
+      electron: process.execPath,
+      hardResetMethod: "exit",
     });
   } catch (e) {}
 }
