@@ -43,3 +43,21 @@ def test_detect_magento_true_on_real_magento_html():
     </body></html>
     """
     assert detect_magento(magento_html) is True
+
+
+def test_html_indicates_shopify_reuses_fingerprint_signals():
+    from sentivo_extractor.core.platform_fingerprint import (
+        collect_shopify_html_signals,
+        html_indicates_shopify,
+    )
+
+    html = (
+        '<html><script>window.Shopify = {}; Shopify.theme = {};</script>'
+        '<link href="https://cdn.shopify.com/s/files/1/x.css">'
+        '<div class="shopify-section"></div></html>'
+    )
+    signals = collect_shopify_html_signals(html)
+    assert "window.Shopify" in signals
+    assert "cdn.shopify.com" in signals
+    assert "shopify-section" in signals
+    assert html_indicates_shopify(html) is True

@@ -184,6 +184,7 @@ class UniversalCrawler:
         self.captcha_pause_info: dict[str, Any] = {}
         self._captcha_blocked_hosts: set[str] = set()
         self._magento_domains: set[str] = set()
+        self._early_platforms: dict[str, str] = {}
         self._magento_failed_rows: list[dict[str, Any]] = []
         self._checkpoint_handles: set[str] = set()
         self._extract_pool = ThreadPoolExecutor(max_workers=1)
@@ -291,7 +292,7 @@ class UniversalCrawler:
 
         # PHASE 1–2: fingerprint + pre-flight gate (must pass before full extract).
         try:
-            self._fingerprint_and_preflight(seeds, product_urls)
+            fp_info = self._fingerprint_and_preflight(seeds, product_urls)
         except PreflightFailedError as exc:
             details = getattr(exc, "details", None) or {}
             self.logger.error("Run stopped — pre-flight failed: %s", exc)
@@ -307,6 +308,23 @@ class UniversalCrawler:
                     k: str(v) for k, v in self._domain_dirs.items()
                 },
             }
+
+        # Empty discovery + corrected fingerprint platform → rediscover before crawl.
+        if not product_urls and fp_info:
+            product_urls = self._rediscover_after_fingerprint(seeds, fp_info)
+            product_urls = self._dedupe_discovered_by_slug(product_urls)
+            if self.pilot:
+                product_urls = self._limit_urls_per_domain(
+                    product_urls, self.pilot_size
+                )
+            self.logger.info(
+                "Discovered %s product URL(s) after fingerprint rediscovery",
+                len(product_urls),
+            )
+            print(
+                f"Discovered {len(product_urls)} product URL(s) "
+                "(after fingerprint rediscovery)"
+            )
 
         # Fresh product list when overwrite; otherwise resume with checkpoint products.
         if self.overwrite:
@@ -1176,6 +1194,7 @@ class UniversalCrawler:
         if is_woocommerce_url_hint(url):
             plat = "WooCommerce"
             self.logger.info("Detected platform: %s (url hint)", plat)
+            self._early_platforms[domain] = plat
             DecisionCoordinator.remember_platform(url, "WooCommerce")
             return plat
 
@@ -1190,21 +1209,28 @@ class UniversalCrawler:
         )
         plat = str(detected.get("platform") or "Custom")
         self.logger.info("Detected platform: %s", plat)
+        self._early_platforms[domain] = plat
         if plat == "Magento":
             self._magento_domains.add(domain)
             DecisionCoordinator.remember_platform(url, "Magento")
         elif plat == "WooCommerce":
             DecisionCoordinator.remember_platform(url, "WooCommerce")
+        elif plat == "Shopify":
+            self._magento_domains.discard(domain)
+            DecisionCoordinator.remember_platform(url, "Shopify")
         return plat
 
     def _fingerprint_and_preflight(
         self,
         seeds: list[dict[str, str]],
         product_urls: list[str],
-    ) -> None:
+    ) -> dict[str, dict[str, Any]]:
         """
         Fingerprint each seed domain, pin DecisionEngine platform, then
         extract ONE product as a pre-flight gate. Failure stops the run.
+
+        Returns per-domain fingerprint/preflight info for rediscovery when
+        main discovery was empty.
         """
         by_domain: dict[str, list[str]] = defaultdict(list)
         for u in product_urls:
@@ -1223,6 +1249,8 @@ class UniversalCrawler:
                 "Pre-flight failed — no seed domains to fingerprint.",
                 details={"missing": ["domain"]},
             )
+
+        fp_info: dict[str, dict[str, Any]] = {}
 
         for domain in domains:
             seed_url = seed_by_domain.get(domain) or (
@@ -1254,6 +1282,9 @@ class UniversalCrawler:
             DecisionCoordinator.remember_platform(seed_url, platform)
             if platform == "Magento":
                 self._magento_domains.add(domain)
+            elif platform in ("Shopify", "WooCommerce"):
+                # Correct a wrong early Magento pin from weak HTML.
+                self._magento_domains.discard(domain)
             self.logger.info(
                 "[Fingerprint] %s → %s (%spts) signals=%s%s",
                 domain,
@@ -1383,6 +1414,96 @@ class UniversalCrawler:
                     "full run BLOCKED. Fix extraction first.",
                     details=result,
                 )
+
+            fp_info[domain] = {
+                "platform": platform,
+                "confidence": confidence,
+                "seed_url": seed_url,
+                "sample_product_url": product_url,
+                "early_platform": self._early_platforms.get(domain) or "",
+            }
+
+        return fp_info
+
+    def _rediscover_after_fingerprint(
+        self,
+        seeds: list[dict[str, str]],
+        fp_info: dict[str, dict[str, Any]],
+    ) -> list[str]:
+        """
+        When main discovery returned 0 URLs but fingerprint corrected the
+        platform (or is Shopify/Woo) and pre-flight found a PDP, re-run
+        discovery with sitemaps enabled for the corrected platform.
+        """
+        urls: list[str] = []
+        for seed in seeds:
+            seed_url = (seed.get("url") or "").strip()
+            if not seed_url:
+                continue
+            domain = domain_from_url(seed_url)
+            info = fp_info.get(domain) or {}
+            platform = str(info.get("platform") or "Custom")
+            early = str(
+                info.get("early_platform")
+                or self._early_platforms.get(domain)
+                or ""
+            )
+            sample = str(info.get("sample_product_url") or "").strip()
+            should_retry = (
+                platform != early
+                or platform in ("Shopify", "WooCommerce")
+            )
+            if not should_retry:
+                if sample:
+                    urls.append(sample)
+                continue
+
+            DecisionCoordinator.remember_platform(seed_url, platform)
+            if platform in ("Shopify", "WooCommerce"):
+                self._magento_domains.discard(domain)
+            elif platform == "Magento":
+                self._magento_domains.add(domain)
+
+            self.logger.info(
+                "[Rediscover] %s early=%s fingerprint=%s — re-running discovery",
+                domain,
+                early or "?",
+                platform,
+            )
+            found: list[str] = []
+            try:
+                disc = discover_domain_products(
+                    seed_url,
+                    self.http.get_text,
+                    max_products=self.max_products_per_domain
+                    if self.max_products_per_domain > 0
+                    else 10**9,
+                    follow_sitemaps=(platform != "Magento"),
+                    platform=platform,
+                    logger=self.logger,
+                )
+                found = list(disc.get("product_urls") or [])
+            except Exception as exc:  # noqa: BLE001
+                self.logger.warning(
+                    "[Rediscover] discover_domain_products failed for %s: %s",
+                    domain,
+                    exc,
+                )
+
+            if not found and sample:
+                self.logger.info(
+                    "[Rediscover] %s discovery still empty — using preflight sample",
+                    domain,
+                )
+                found = [sample]
+
+            meta = seed_metadata(seed)
+            for pu in found:
+                self._url_meta[pu] = dict(meta)
+                DecisionCoordinator.remember_platform(pu, platform)
+            urls.extend(found)
+
+        return urls
 
     def _discover_all(self, seeds: list[dict[str, str]]) -> list[str]:
         urls: list[str] = []

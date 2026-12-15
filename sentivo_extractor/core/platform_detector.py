@@ -1,4 +1,4 @@
-﻿"""Detect ecommerce platform from URL / HTML / probes."""
+"""Detect ecommerce platform from URL / HTML / probes."""
 
 from __future__ import annotations
 
@@ -421,9 +421,23 @@ def detect_platform(
         if body:
             signals.append("fetched_default")
 
+    from sentivo_extractor.core.platform_fingerprint import (
+        collect_shopify_html_signals,
+        html_indicates_shopify,
+    )
+
     if detect_woocommerce(body, url, sess) or detect_woocommerce(body, base, sess):
         signals.append("woocommerce")
         return {"platform": "WooCommerce", "signals": signals, "html": body}
+
+    # Shopify HTML signals (shared with fingerprint) — before Magento.
+    # Used when /products.json probe fails (429 / Cloudflare).
+    if body and html_indicates_shopify(body, url):
+        shopify_sigs = collect_shopify_html_signals(body, url)
+        signals.extend(shopify_sigs)
+        signals.append("shopify_html")
+        logger.info("Detected platform: Shopify (HTML signals)")
+        return {"platform": "Shopify", "signals": signals, "html": body}
 
     if body and detect_magento(body, url=url):
         signals.append("magento")
@@ -435,7 +449,7 @@ def detect_platform(
         signals.append(spa.lower())
         return {"platform": spa, "signals": signals, "html": body}
 
-    # Live Magento re-detection: Playwright ONLY (requests/httpx get CF 502).
+    # Live re-detection: Playwright ONLY (requests/httpx get CF 502).
     if live_fallback:
         logger.info(
             "Live Magento re-detection via Playwright for %s",
@@ -447,6 +461,16 @@ def detect_platform(
         if pw_body:
             signals.append("live_playwright_fetch")
             body = pw_body
+            if html_indicates_shopify(pw_body, url):
+                shopify_sigs = collect_shopify_html_signals(pw_body, url)
+                signals.extend(shopify_sigs)
+                signals.append("shopify_html_playwright")
+                logger.info("Detected platform: Shopify (HTML signals)")
+                return {
+                    "platform": "Shopify",
+                    "signals": signals,
+                    "html": pw_body,
+                }
             if detect_magento(pw_body, url=url):
                 signals.append("magento_playwright")
                 logger.info("Detected platform: Magento")
@@ -462,6 +486,13 @@ def detect_platform(
                     "signals": signals,
                     "html": pw_body,
                 }
+
+        if body and html_indicates_shopify(body, url):
+            shopify_sigs = collect_shopify_html_signals(body, url)
+            signals.extend(shopify_sigs)
+            signals.append("shopify_html")
+            logger.info("Detected platform: Shopify (HTML signals)")
+            return {"platform": "Shopify", "signals": signals, "html": body}
 
         if detect_magento(body, url=url):
             signals.append("magento")

@@ -64,6 +64,62 @@ _NAV_IMAGE_HINTS = (
     "footer-logo.",
 )
 
+# Shared Shopify HTML/URL signals (fingerprint + early detect_platform).
+# Strong signals alone are enough to treat HTML as Shopify without /products.json.
+_SHOPIFY_HTML_STRONG = frozenset(
+    {
+        "window.Shopify",
+        "Shopify.theme",
+        'meta generator="Shopify"',
+        "cdn.shopify.com",
+        "shopify-section",
+    }
+)
+_SHOPIFY_HTML_POINTS = {
+    "window.Shopify": 40,
+    "Shopify.theme": 40,
+    'meta generator="Shopify"': 40,
+    "cdn.shopify.com": 30,
+    "shopify-section": 30,
+    "/collections/ or /products/ URL": 10,
+}
+
+
+def collect_shopify_html_signals(html: str = "", url: str = "") -> list[str]:
+    """Return Shopify HTML/URL signal labels present (no network)."""
+    blob = html or ""
+    low = blob.lower()
+    path = (urlparse(url).path or "").lower()
+    out: list[str] = []
+    if re.search(r"\bwindow\.Shopify\b", blob) or "window.Shopify" in blob:
+        out.append("window.Shopify")
+    if re.search(r"\bShopify\.theme\b", blob) or "shopify.theme" in low:
+        out.append("Shopify.theme")
+    gen = re.search(
+        r'<meta[^>]+name=["\']generator["\'][^>]*content=["\']([^"\']+)["\']',
+        blob,
+        re.I,
+    ) or re.search(
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]*name=["\']generator["\']',
+        blob,
+        re.I,
+    )
+    if gen and "shopify" in (gen.group(1) or "").lower():
+        out.append('meta generator="Shopify"')
+    if "cdn.shopify.com" in low:
+        out.append("cdn.shopify.com")
+    if "shopify-section" in low:
+        out.append("shopify-section")
+    if "/collections/" in path or "/products/" in path:
+        out.append("/collections/ or /products/ URL")
+    return out
+
+
+def html_indicates_shopify(html: str = "", url: str = "") -> bool:
+    """True when strong Shopify HTML signals are present (no /products.json needed)."""
+    return bool(set(collect_shopify_html_signals(html, url)) & _SHOPIFY_HTML_STRONG)
+
+
 _THRESHOLDS = {
     "Shopify": 40,
     "WooCommerce": 40,
@@ -466,23 +522,8 @@ def fingerprint_platform(
     )
     if isinstance(data, dict) and "products" in data:
         hit("Shopify", "/products.json", 50)
-    if re.search(r"\bwindow\.Shopify\b", blob) or "window.Shopify" in blob:
-        hit("Shopify", "window.Shopify", 40)
-    gen = re.search(
-        r'<meta[^>]+name=["\']generator["\'][^>]*content=["\']([^"\']+)["\']',
-        blob,
-        re.I,
-    ) or re.search(
-        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]*name=["\']generator["\']',
-        blob,
-        re.I,
-    )
-    if gen and "shopify" in (gen.group(1) or "").lower():
-        hit("Shopify", 'meta generator="Shopify"', 40)
-    if "cdn.shopify.com" in low:
-        hit("Shopify", "cdn.shopify.com", 30)
-    if "/collections/" in path or "/products/" in path:
-        hit("Shopify", "/collections/ or /products/ URL", 10)
+    for label in collect_shopify_html_signals(blob, url):
+        hit("Shopify", label, _SHOPIFY_HTML_POINTS.get(label, 10))
 
     # ── WooCommerce ──
     woo_api = f"{origin.rstrip('/')}/wp-json/wc/v3/products"
