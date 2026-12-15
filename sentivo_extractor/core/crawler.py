@@ -151,6 +151,30 @@ class UniversalCrawler:
         self.min_coverage_percent = float(options.get("min_coverage_percent") or 90)
         self.enforce_expected_count = bool(options.get("enforce_expected_count"))
         self.duplicate_sku_policy = str(options.get("duplicate_sku_policy") or "warn")
+        # Default ON preserves today's title-based Size merging.
+        merge_raw = options.get("merge_size_variants")
+        if merge_raw is None:
+            self.merge_size_variants = True
+        elif isinstance(merge_raw, str):
+            self.merge_size_variants = merge_raw.strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "y",
+                "on",
+            }
+        else:
+            self.merge_size_variants = bool(merge_raw)
+        self.postprocess_rules_path = str(options.get("rules") or "").strip() or None
+        self.postprocess_rules: dict[str, Any] = {}
+        if self.postprocess_rules_path:
+            try:
+                from sentivo_extractor.core.postprocess import load_rules
+
+                self.postprocess_rules = load_rules(self.postprocess_rules_path)
+            except Exception as exc:  # noqa: BLE001
+                self.logger.warning("Failed to load --rules %s: %s", self.postprocess_rules_path, exc)
+                self.postprocess_rules = {}
         self.check_image_urls = bool(options.get("check_image_urls"))
         self.qa_sample_size = int(options.get("qa_sample_size_per_domain") or 20)
         self.qa_random_seed = int(options.get("qa_random_seed") or 42)
@@ -169,6 +193,7 @@ class UniversalCrawler:
         self._variant_reports: list[dict[str, Any]] = []
         self._image_reports: list[dict[str, Any]] = []
         self._validation_rows: list[dict[str, Any]] = []
+        self._postprocess_report: dict[str, Any] | None = None
         run_mode = "pilot" if self.pilot else (
             "validation" if self.production_validation else "full"
         )
@@ -577,15 +602,34 @@ class UniversalCrawler:
 
         # Merge same-base-title simple PDPs into one Shopify product with Size variants
         before_merge = len(products)
-        products = merge_products_by_base_title(
-            products, log=self.logger, http=self.http
-        )
-        if len(products) != before_merge:
-            self.logger.info(
-                "Post-process variant merger: %s → %s product(s)",
-                before_merge,
-                len(products),
+        if self.merge_size_variants:
+            products = merge_products_by_base_title(
+                products, log=self.logger, http=self.http
             )
+            if len(products) != before_merge:
+                self.logger.info(
+                    "Post-process variant merger: %s → %s product(s)",
+                    before_merge,
+                    len(products),
+                )
+        else:
+            self.logger.info(
+                "Variant merger skipped (merge_size_variants=off); %s product(s)",
+                before_merge,
+            )
+
+        # Optional post-process rules (--rules); off unless provided
+        if self.postprocess_rules:
+            from sentivo_extractor.core.postprocess import (
+                apply_postprocess,
+                write_postprocess_report,
+            )
+
+            products, pp_report = apply_postprocess(products, self.postprocess_rules)
+            # Report path filled in during domain export
+            self._postprocess_report = pp_report
+        else:
+            self._postprocess_report = None
 
         # Duplicate SKU policy
         products, sku_failed, sku_warnings = apply_duplicate_sku_policy(
@@ -594,7 +638,8 @@ class UniversalCrawler:
         for w in sku_warnings:
             self.logger.warning(w)
 
-        report = validate_products(products)
+        allow_dup_validator = self.duplicate_sku_policy == "keep-report"
+        report = validate_products(products, allow_duplicate_sku=allow_dup_validator)
         failed = list(report["failed"]) + sku_failed + self._extraction_failed
 
         # Image accessibility (global, then split per domain on export)
@@ -1824,7 +1869,15 @@ class UniversalCrawler:
         if not domain_keys:
             domain_keys = ["unknown"]
 
-        allow_dup = self.duplicate_sku_policy in ("warn", "suffix", "blank")
+        allow_dup = self.duplicate_sku_policy in (
+            "warn",
+            "suffix",
+            "blank",
+            "keep-report",
+        )
+        from sentivo_extractor.core.postprocess import inventory_settings
+
+        inv = inventory_settings(self.postprocess_rules)
         root_out = Path(__file__).resolve().parents[2] / "output"
         domain_summaries: dict[str, Any] = {}
         primary_summary: dict[str, Any] = {}
@@ -1919,8 +1972,28 @@ class UniversalCrawler:
             ]
 
             csv_out = self._artifact(key, "shopify_import.csv")
-            export_shopify_csv(d_passed, csv_out)
+            export_shopify_csv(
+                d_passed,
+                csv_out,
+                inventory_tracker=inv["tracker"],
+                inventory_policy=inv["policy"],
+            )
             export_failed_csv(d_failed, self._artifact(key, "failed_products.csv"))
+            if self._postprocess_report is not None:
+                from sentivo_extractor.core.postprocess import write_postprocess_report
+
+                write_postprocess_report(
+                    self._postprocess_report,
+                    self._artifact(key, "postprocess_report.csv"),
+                )
+            if self.duplicate_sku_policy == "keep-report":
+                from sentivo_extractor.core.shopify_preimport import (
+                    write_duplicate_skus_report,
+                )
+
+                write_duplicate_skus_report(
+                    d_passed, self._artifact(key, "duplicate_skus_report.csv")
+                )
 
             debug_dir = domain_dir / "debug"
             debug_dir.mkdir(parents=True, exist_ok=True)

@@ -73,7 +73,12 @@ def _cts_price_per_sqm(product: dict[str, Any]) -> str:
     return ""
 
 
-def product_to_rows(product: dict[str, Any]) -> list[dict[str, str]]:
+def product_to_rows(
+    product: dict[str, Any],
+    *,
+    inventory_tracker: str = "shopify",
+    inventory_policy: str = "deny",
+) -> list[dict[str, str]]:
     """Expand one product into Shopify CSV rows (variants + image rows)."""
     handle = product.get("handle") or ""
     names = _option_names(product)
@@ -118,9 +123,9 @@ def product_to_rows(product: dict[str, Any]) -> list[dict[str, str]]:
         row["Variant SKU"] = str(variant.get("sku") or "")
         row["Variant Barcode"] = str(variant.get("barcode") or "")
         row["Variant Grams"] = str(variant.get("weight_grams") or "")
-        row["Variant Inventory Tracker"] = "shopify"
+        row["Variant Inventory Tracker"] = inventory_tracker
         row["Variant Inventory Qty"] = str(variant.get("inventory_qty") or "")
-        row["Variant Inventory Policy"] = "deny"
+        row["Variant Inventory Policy"] = inventory_policy
         row["Variant Fulfillment Service"] = "manual"
         # Prefer per-variant price (merged Size rows keep own £/m²).
         # Fall back to product-level pricePerSqm when variant is blank/£0.00 cm².
@@ -167,13 +172,23 @@ def product_to_rows(product: dict[str, Any]) -> list[dict[str, str]]:
     return rows
 
 
-def export_shopify_csv(products: list[dict[str, Any]], path: Path) -> Path:
+def export_shopify_csv(
+    products: list[dict[str, Any]],
+    path: Path,
+    *,
+    inventory_tracker: str = "shopify",
+    inventory_policy: str = "deny",
+) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=SHOPIFY_COLUMNS)
         writer.writeheader()
         for product in products:
-            for row in product_to_rows(product):
+            for row in product_to_rows(
+                product,
+                inventory_tracker=inventory_tracker,
+                inventory_policy=inventory_policy,
+            ):
                 writer.writerow(row)
     return path
 
@@ -235,7 +250,13 @@ def export_magento_failed_csv(rows: list[dict[str, Any]], path: Path) -> Path:
     return path
 
 
-def append_shopify_product_csv(product: dict[str, Any], path: Path) -> Path:
+def append_shopify_product_csv(
+    product: dict[str, Any],
+    path: Path,
+    *,
+    inventory_tracker: str = "shopify",
+    inventory_policy: str = "deny",
+) -> Path:
     """Append one product's Shopify rows to CSV (create + header if missing)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     write_header = not path.exists() or path.stat().st_size == 0
@@ -243,7 +264,11 @@ def append_shopify_product_csv(product: dict[str, Any], path: Path) -> Path:
         writer = csv.DictWriter(f, fieldnames=SHOPIFY_COLUMNS)
         if write_header:
             writer.writeheader()
-        for row in product_to_rows(product):
+        for row in product_to_rows(
+            product,
+            inventory_tracker=inventory_tracker,
+            inventory_policy=inventory_policy,
+        ):
             writer.writerow(row)
     return path
 

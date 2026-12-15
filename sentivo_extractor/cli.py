@@ -47,7 +47,17 @@ def _add_common_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--duplicate-sku-policy",
         default="warn",
-        choices=["warn", "suffix", "blank", "fail"],
+        choices=["warn", "suffix", "blank", "fail", "keep-report"],
+    )
+    p.add_argument(
+        "--merge-size-variants",
+        default="on",
+        help="on/off — merge same-base-title PDPs into Size variants (default: on)",
+    )
+    p.add_argument(
+        "--rules",
+        default="",
+        help="Optional postprocess_rules.yaml/json (off unless provided)",
     )
     p.add_argument("--check-image-urls", default="false", help="true/false")
     p.add_argument(
@@ -102,6 +112,10 @@ def _options_from_args(args: argparse.Namespace) -> dict:
         "duplicate_sku_policy": str(
             getattr(args, "duplicate_sku_policy", "warn") or "warn"
         ),
+        "merge_size_variants": str(
+            getattr(args, "merge_size_variants", "on") or "on"
+        ),
+        "rules": str(getattr(args, "rules", "") or "").strip() or None,
         "check_image_urls": _parse_bool(getattr(args, "check_image_urls", "false")),
         "verify_product_images": _parse_bool(
             getattr(args, "verify_product_images", "true")
@@ -142,6 +156,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_args(health_p)
     health_p.set_defaults(use_playwright="false")
+
+    sub.add_parser(
+        "rebuild",
+        help=(
+            "Offline rebuild from raw_json_backup (no network). "
+            "See: python -m sentivo_extractor.scripts.reprocess --help"
+        ),
+    )
 
     _add_common_args(p)
     return p
@@ -263,10 +285,14 @@ def run_cli(argv: list[str] | None = None) -> int:
     configure_stdio_utf8()
     argv = list(argv if argv is not None else sys.argv[1:])
     command = None
-    if argv and argv[0] in ("audit", "extract", "site-health"):
+    if argv and argv[0] in ("audit", "extract", "site-health", "rebuild"):
         command = argv.pop(0)
 
     parser = build_parser()
+    if command == "rebuild":
+        from sentivo_extractor.scripts.reprocess import main as rebuild_main
+
+        return rebuild_main(argv)
     if command:
         focused = argparse.ArgumentParser(description=f"sentivo_extractor {command}")
         _add_common_args(focused)

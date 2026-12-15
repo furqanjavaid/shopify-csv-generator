@@ -31,7 +31,11 @@ def _issue(
     }
 
 
-def validate_products(products: list[dict[str, Any]]) -> dict[str, Any]:
+def validate_products(
+    products: list[dict[str, Any]],
+    *,
+    allow_duplicate_sku: bool = False,
+) -> dict[str, Any]:
     """
     Return {
       issues: [...],
@@ -39,11 +43,16 @@ def validate_products(products: list[dict[str, Any]]) -> dict[str, Any]:
       passed: [products ok to export],
       summary: {...}
     }
+
+    allow_duplicate_sku: when True, duplicate_sku is a warning (does not drop
+    the product). Used by duplicate-sku-policy keep-report / warn export paths.
+    Default False preserves today's blocking behaviour.
     """
     issues: list[dict[str, Any]] = []
     handles: dict[str, int] = {}
     skus: dict[str, int] = {}
     currencies: set[str] = set()
+    dup_sku_severity = SEVERITY_WARNING if allow_duplicate_sku else SEVERITY_ERROR
 
     for p in products:
         handle = (p.get("handle") or "").strip()
@@ -119,7 +128,14 @@ def validate_products(products: list[dict[str, Any]]) -> dict[str, Any]:
                         )
                 sku = (v.get("sku") or "").strip()
                 if sku and skus.get(sku, 0) > 1:
-                    issues.append(_issue(p, "duplicate_sku", f"Duplicate SKU: {sku}"))
+                    issues.append(
+                        _issue(
+                            p,
+                            "duplicate_sku",
+                            f"Duplicate SKU: {sku}",
+                            dup_sku_severity,
+                        )
+                    )
 
                 key = (
                     str(v.get("option1") or ""),

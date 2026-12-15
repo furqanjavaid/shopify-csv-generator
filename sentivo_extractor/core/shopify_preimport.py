@@ -14,6 +14,89 @@ from sentivo_extractor.core.shopify_csv_exporter import SHOPIFY_COLUMNS
 ALLOWED_STATUS = {"active", "draft", "archived"}
 
 
+def remove_exact_repeat_variants(
+    products: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    """
+    Drop variant rows that are exact repeats inside the same product
+    (same SKU and same option1/2/3 values). Keeps the first occurrence.
+    """
+    removed = 0
+    for product in products:
+        variants = list(product.get("variants") or [])
+        if len(variants) < 2:
+            continue
+        seen: set[tuple[str, str, str, str]] = set()
+        kept_variants: list[dict[str, Any]] = []
+        for variant in variants:
+            if not isinstance(variant, dict):
+                continue
+            key = (
+                str(variant.get("sku") or "").strip(),
+                str(variant.get("option1") or ""),
+                str(variant.get("option2") or ""),
+                str(variant.get("option3") or ""),
+            )
+            if key in seen:
+                removed += 1
+                continue
+            seen.add(key)
+            kept_variants.append(variant)
+        product["variants"] = kept_variants
+    return products, removed
+
+
+def build_duplicate_skus_report(
+    products: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """Rows for duplicate_skus_report.csv: SKU, handles, titles."""
+    owners: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for product in products:
+        handle = str(product.get("handle") or "").strip()
+        title = str(product.get("title") or "").strip()
+        for variant in product.get("variants") or []:
+            if not isinstance(variant, dict):
+                continue
+            sku = str(variant.get("sku") or "").strip()
+            if not sku:
+                continue
+            owners[sku].append((handle, title))
+
+    rows: list[dict[str, str]] = []
+    for sku, locs in sorted(owners.items()):
+        if len(locs) < 2:
+            continue
+        handles = []
+        titles = []
+        for h, t in locs:
+            if h not in handles:
+                handles.append(h)
+            if t not in titles:
+                titles.append(t)
+        rows.append(
+            {
+                "SKU": sku,
+                "handles": " | ".join(handles),
+                "titles": " | ".join(titles),
+            }
+        )
+    return rows
+
+
+def write_duplicate_skus_report(
+    products: list[dict[str, Any]],
+    path: Path,
+) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = build_duplicate_skus_report(products)
+    with path.open("w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=["SKU", "handles", "titles"])
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(row)
+    return path
+
+
 def apply_duplicate_sku_policy(
     products: list[dict[str, Any]],
     policy: str = "warn",
@@ -21,10 +104,34 @@ def apply_duplicate_sku_policy(
     """
     Apply duplicate Variant SKU policy across products.
     Returns (kept_products, failed_products, warnings).
-    Policies: warn | suffix | blank | fail
+    Policies: warn | suffix | blank | fail | keep-report
     """
     policy = (policy or "warn").lower()
-    sku_owners: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    warnings: list[str] = []
+    failed: list[dict[str, Any]] = []
+    kept = list(products)
+
+    if policy == "keep-report":
+        kept, removed = remove_exact_repeat_variants(kept)
+        if removed:
+            warnings.append(
+                f"keep-report: removed {removed} exact-repeat variant row(s)"
+            )
+        # Recompute dups after exact-repeat cleanup; never drop / never change SKUs.
+        sku_owners: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        for pi, product in enumerate(kept):
+            for vi, variant in enumerate(product.get("variants") or []):
+                sku = str(variant.get("sku") or "").strip()
+                if sku:
+                    sku_owners[sku].append((pi, vi))
+        for sku, locs in sorted(sku_owners.items()):
+            if len(locs) > 1:
+                warnings.append(
+                    f"Duplicate SKU '{sku}' appears {len(locs)} times (kept)"
+                )
+        return kept, failed, warnings
+
+    sku_owners = defaultdict(list)
     for pi, product in enumerate(products):
         for vi, variant in enumerate(product.get("variants") or []):
             sku = str(variant.get("sku") or "").strip()
@@ -32,9 +139,6 @@ def apply_duplicate_sku_policy(
                 sku_owners[sku].append((pi, vi))
 
     dup_skus = {sku for sku, locs in sku_owners.items() if len(locs) > 1}
-    warnings: list[str] = []
-    failed: list[dict[str, Any]] = []
-    kept = list(products)
 
     if not dup_skus:
         return kept, failed, warnings
