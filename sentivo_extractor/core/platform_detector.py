@@ -1,4 +1,4 @@
-"""Detect ecommerce platform from URL / HTML / probes."""
+﻿"""Detect ecommerce platform from URL / HTML / probes."""
 
 from __future__ import annotations
 
@@ -19,14 +19,26 @@ Platform = str  # Shopify | WooCommerce | Magento | Next.js | Custom | Unknown
 
 logger = logging.getLogger(__name__)
 
+# Require Magento path/token boundaries — never match bare "mage" inside "image".
 _SCRIPT_LINK_MAGE_RE = re.compile(
-    r"<(?:script|link)\b[^>]*(?:src|href)\s*=\s*[\"'][^\"']*(?:mage|magento)[^\"']*[\"']",
+    r"<(?:script|link)\b[^>]*(?:src|href)\s*=\s*[\"'][^\"']*"
+    r"(?<![a-zA-Z])(?:mage|magento)(?![a-zA-Z])[^\"']*[\"']",
     re.I,
 )
 _HREF_CATALOG_PRODUCT_RE = re.compile(
     r"href\s*=\s*[\"'][^\"']*/catalog/product/[^\"']*[\"']",
     re.I,
 )
+_MAGE_WORD_RE = re.compile(r"(?<![a-zA-Z])mage(?![a-zA-Z])", re.I)
+_MAGENTO_PATH_CUES = (
+    r"(?<![a-zA-Z])/static/version",
+    r"(?<![a-zA-Z])mage/",
+    r"(?<![a-zA-Z])magento_",
+    r"(?<![a-zA-Z])magento/",
+    r"(?<![a-zA-Z])requirejs-config",
+    r"(?<![a-zA-Z])requirejs/require\.js",
+)
+_MAGENTO_PATH_CUE_RE = re.compile("|".join(_MAGENTO_PATH_CUES), re.I)
 
 
 def detect_shopify(base_url: str, session: requests.Session | None = None) -> bool:
@@ -112,11 +124,8 @@ def detect_woocommerce(html: str, base_url: str = "", session: requests.Session 
 
 def detect_magento(html: str = "", url: str = "") -> bool:
     """
-    Magento 1/2 (incl. Hyva) signals:
-    - meta generator containing Magento
-    - Any script/link src/href containing mage/magento
-    - Mage.Cookies / mage-data-role / classic Magento JS markers
-    - URL / href patterns like /catalog/product/
+    Magento 1/2 (incl. Hyva) signals with word/path boundaries.
+    Never treat bare \"mage\" inside words like \"image\" / \"image/png\" as Magento.
     """
     url_low = (url or "").lower()
     if "/catalog/product/" in url_low or "/catalogsearch/" in url_low:
@@ -133,22 +142,15 @@ def detect_magento(html: str = "", url: str = "") -> bool:
     if 'content="magento' in low or "content='magento" in low:
         return True
 
-    # Any script/link referencing mage / magento (Hyva often loads mage modules this way)
+    # script/link src/href with bounded mage|magento tokens
     if _SCRIPT_LINK_MAGE_RE.search(body):
         return True
-    if "mage" in low or "magento" in low:
-        # Broader text hit only when paired with asset/path cues
-        if any(
-            tok in low
-            for tok in (
-                "/static/version",
-                "mage/",
-                "magento_",
-                "magento/",
-                "requirejs",
-            )
-        ):
-            return True
+
+    # Bounded "mage" or "magento" paired with Magento asset/path cues
+    if ("magento" in low or _MAGE_WORD_RE.search(body)) and _MAGENTO_PATH_CUE_RE.search(
+        body
+    ):
+        return True
 
     # /catalog/product/ appearing in any href on the page
     if _HREF_CATALOG_PRODUCT_RE.search(body) or "/catalog/product/" in low:
