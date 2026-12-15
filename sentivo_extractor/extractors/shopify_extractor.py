@@ -95,6 +95,10 @@ class ShopifyExtractor(BaseExtractor):
     ) -> dict[str, Any]:
         product = empty_product()
         product["source_url"] = url
+        # Persist Shopify product id for offline matching (additive; unused by CSV).
+        if data.get("id") is not None:
+            product["id"] = data.get("id")
+            product["external_id"] = str(data.get("id"))
         product["title"] = str(data.get("title") or "")
         product["handle"] = str(data.get("handle") or "")
         product["description_html"] = str(

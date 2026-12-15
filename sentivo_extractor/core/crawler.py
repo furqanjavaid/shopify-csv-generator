@@ -151,6 +151,7 @@ class UniversalCrawler:
         self.min_coverage_percent = float(options.get("min_coverage_percent") or 90)
         self.enforce_expected_count = bool(options.get("enforce_expected_count"))
         self.duplicate_sku_policy = str(options.get("duplicate_sku_policy") or "warn")
+        self.scrape_missing_only = bool(options.get("scrape_missing_only"))
         # Default ON preserves today's title-based Size merging.
         merge_raw = options.get("merge_size_variants")
         if merge_raw is None:
@@ -380,7 +381,8 @@ class UniversalCrawler:
                 reason = "checkpoint_resume" if resuming else "already_completed"
                 self.logger.info("Skip [%s]: %s", reason, url)
                 continue
-            if url in failed_urls:
+            # Default: skip previously failed URLs. scrape_missing_only retries them.
+            if url in failed_urls and not self.scrape_missing_only:
                 skipped += 1
                 self.logger.info("Skip [already_failed]: %s", url)
                 continue
@@ -594,6 +596,31 @@ class UniversalCrawler:
             skipped,
             failed_count,
         )
+
+        # Gap-fill mode: raw JSON + checkpoint already written per product.
+        # Skip full-catalog merge/export so existing CSVs are not rewritten.
+        if self.scrape_missing_only:
+            print(
+                "scrape-missing-only: skipping merge/export "
+                "(raw_json_backup + checkpoint updated)"
+            )
+            self.logger.info(
+                "scrape_missing_only complete: processed=%s failed=%s",
+                processed,
+                failed_count,
+            )
+            return {
+                "success": failed_count == 0,
+                "scrape_missing_only": True,
+                "products_discovered": len(product_urls),
+                "products_processed": processed,
+                "products_skipped": skipped,
+                "products_failed": failed_count,
+                "output_dir": str(self.base_output_dir),
+                "domain_output_dirs": {
+                    k: str(v) for k, v in self._domain_dirs.items()
+                },
+            }
 
         products = self._dedupe_products(products)
         if self.vendor_override:
@@ -939,9 +966,15 @@ class UniversalCrawler:
             manifest_rows.extend(rows)
             raw_dir = domain_dir / "raw_json_backup"
             raw_dir.mkdir(parents=True, exist_ok=True)
-            write_json(
-                raw_dir / f"{product.get('handle') or 'product'}.json", product
-            )
+            raw_name = f"{product.get('handle') or 'product'}.json"
+            raw_path = raw_dir / raw_name
+            # Never overwrite an existing raw backup (resume / missing-only runs).
+            if raw_path.is_file() and not self.overwrite:
+                self.logger.info(
+                    "raw_json_backup keep existing: %s", raw_name
+                )
+            else:
+                write_json(raw_path, product)
             self.checkpoint.mark_done(url, product)
             self.logger.info(
                 "OK [%s/%.2f] %s",

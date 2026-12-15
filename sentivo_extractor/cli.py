@@ -59,6 +59,14 @@ def _add_common_args(p: argparse.ArgumentParser) -> None:
         default="",
         help="Optional postprocess_rules.yaml/json (off unless provided)",
     )
+    p.add_argument(
+        "--scrape-missing-only",
+        default="false",
+        help=(
+            "true/false — only fetch URLs not already completed, and retry "
+            "failed_urls / gaps (default: false)"
+        ),
+    )
     p.add_argument("--check-image-urls", default="false", help="true/false")
     p.add_argument(
         "--verify-product-images",
@@ -116,6 +124,9 @@ def _options_from_args(args: argparse.Namespace) -> dict:
             getattr(args, "merge_size_variants", "on") or "on"
         ),
         "rules": str(getattr(args, "rules", "") or "").strip() or None,
+        "scrape_missing_only": _parse_bool(
+            getattr(args, "scrape_missing_only", "false")
+        ),
         "check_image_urls": _parse_bool(getattr(args, "check_image_urls", "false")),
         "verify_product_images": _parse_bool(
             getattr(args, "verify_product_images", "true")
@@ -285,7 +296,13 @@ def run_cli(argv: list[str] | None = None) -> int:
     configure_stdio_utf8()
     argv = list(argv if argv is not None else sys.argv[1:])
     command = None
-    if argv and argv[0] in ("audit", "extract", "site-health", "rebuild"):
+    if argv and argv[0] in (
+        "audit",
+        "extract",
+        "site-health",
+        "rebuild",
+        "scrape-missing",
+    ):
         command = argv.pop(0)
 
     parser = build_parser()
@@ -293,6 +310,10 @@ def run_cli(argv: list[str] | None = None) -> int:
         from sentivo_extractor.scripts.reprocess import main as rebuild_main
 
         return rebuild_main(argv)
+    if command == "scrape-missing":
+        from sentivo_extractor.scripts.scrape_missing import main as scrape_missing_main
+
+        return scrape_missing_main(argv)
     if command:
         focused = argparse.ArgumentParser(description=f"sentivo_extractor {command}")
         _add_common_args(focused)
