@@ -110,6 +110,36 @@ def with_variant_param(url: str, variant_id: Any, param: str = "variant") -> str
     return urlunparse(parsed._replace(query=urlencode(qs, doseq=True)))
 
 
+def is_challenge_or_blocked_html(html: str) -> bool:
+    """True for Cloudflare / bot interstitial pages that are not real PDPs."""
+    if not html:
+        return True
+    low = html.lower()
+    if re.search(r"<title>\s*just a moment", low):
+        return True
+    if "cf-browser-verification" in low or "cf-challenge" in low:
+        return True
+    if "cdn-cgi/challenge-platform" in low:
+        return True
+    if "attention required" in low and "cloudflare" in low:
+        return True
+    return False
+
+
+def html_looks_like_product_price_page(html: str) -> bool:
+    """Heuristic: real PDP HTML after dual-price (or at least Shopify product shell)."""
+    if not html or is_challenge_or_blocked_html(html):
+        return False
+    low = html.lower()
+    if "secondpricevalue" in low:
+        return True
+    if "data-wpd-variant-price" in low or "product-price" in low:
+        return True
+    if '"variants"' in low and "shopify" in low:
+        return True
+    return False
+
+
 class _PlaywrightSession:
     """Reuse one Chromium instance across many PDP renders."""
 
@@ -127,16 +157,39 @@ class _PlaywrightSession:
         self._browser = self._pw.chromium.launch(headless=True)
         self._page = self._browser.new_page()
 
-    def fetch(self, url: str, *, wait_ms: int = 2500) -> str:
+    def fetch(
+        self,
+        url: str,
+        *,
+        wait_ms: int = 2500,
+        ready_selector: str = ".dualPrice.dp_detail .secondPriceValue, .secondPriceValue",
+    ) -> str:
         self.start()
         assert self._page is not None
         self._page.goto(url, wait_until="domcontentloaded", timeout=60000)
-        self._page.wait_for_timeout(max(400, int(wait_ms)))
+        # Allow CF / dual-price app scripts to finish.
         try:
-            self._page.wait_for_selector(".secondPriceValue", timeout=4000)
+            self._page.wait_for_load_state("networkidle", timeout=max(5000, int(wait_ms)))
         except Exception:
             pass
-        return self._page.content() or ""
+        self._page.wait_for_timeout(max(400, int(wait_ms)))
+        if ready_selector:
+            try:
+                self._page.wait_for_selector(ready_selector, timeout=max(8000, int(wait_ms) * 2))
+            except Exception:
+                pass
+        html = self._page.content() or ""
+        if is_challenge_or_blocked_html(html):
+            # One more wait — CF sometimes clears after a delay.
+            self._page.wait_for_timeout(max(2000, int(wait_ms)))
+            try:
+                self._page.wait_for_selector(ready_selector or "body", timeout=10000)
+            except Exception:
+                pass
+            html = self._page.content() or ""
+        if is_challenge_or_blocked_html(html):
+            raise RuntimeError("challenge_page: Cloudflare interstitial (Just a moment)")
+        return html
 
     def close(self) -> None:
         try:
@@ -156,13 +209,23 @@ class _PlaywrightSession:
 _PW_SESSION: _PlaywrightSession | None = None
 
 
-def _fetch_with_playwright(url: str, *, wait_ms: int = 2500) -> str:
+def _fetch_with_playwright(
+    url: str,
+    *,
+    wait_ms: int = 2500,
+    ready_selector: str = "",
+) -> str:
     """Render page so dual-price JS can inject .secondPriceValue."""
     global _PW_SESSION
     try:
         if _PW_SESSION is None:
             _PW_SESSION = _PlaywrightSession()
-        return _PW_SESSION.fetch(url, wait_ms=wait_ms)
+        return _PW_SESSION.fetch(
+            url,
+            wait_ms=wait_ms,
+            ready_selector=ready_selector
+            or ".dualPrice.dp_detail .secondPriceValue, .secondPriceValue",
+        )
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"playwright fetch failed: {exc}") from exc
 
@@ -184,15 +247,24 @@ def fetch_text_cached(
     render: str = "http",
     wait_ms: int = 2500,
     cache_key_suffix: str = "",
+    ready_selector: str = "",
+    force_refresh: bool = False,
+    require_product_html: bool = False,
 ) -> tuple[str, str]:
     """Return (text, source) where source is cache|http|playwright|error:…"""
     cache_url = f"{url}#render={render}{cache_key_suffix}"
-    if cache is not None:
+    if cache is not None and not force_refresh:
         hit = cache.get(cache_url)
         if hit is not None:
             body, meta = hit
-            if int(meta.get("status") or 200) == 200:
-                return body.decode("utf-8", errors="replace"), "cache"
+            text = body.decode("utf-8", errors="replace")
+            if int(meta.get("status") or 200) == 200 and not is_challenge_or_blocked_html(
+                text
+            ):
+                if (not require_product_html) or html_looks_like_product_price_page(text):
+                    return text, "cache"
+            # Stale challenge / empty interstitial — ignore and refetch.
+            log.warning("Ignoring bad cache entry for %s", url)
 
     last_exc: BaseException | None = None
     for attempt in range(1, max_retries + 1):
@@ -200,7 +272,9 @@ def fetch_text_cached(
             if attempt > 1:
                 time.sleep(min(60.0, delay_sec * (2 ** (attempt - 2))))
             if str(render).lower() in {"playwright", "browser", "js"}:
-                text = _fetch_with_playwright(url, wait_ms=wait_ms)
+                text = _fetch_with_playwright(
+                    url, wait_ms=wait_ms, ready_selector=ready_selector
+                )
                 source = "playwright"
                 status = 200
             else:
@@ -214,6 +288,10 @@ def fetch_text_cached(
                     continue
                 if status >= 400:
                     raise RuntimeError(f"HTTP {status}")
+            if is_challenge_or_blocked_html(text):
+                raise RuntimeError("challenge_page")
+            if require_product_html and not html_looks_like_product_price_page(text):
+                raise RuntimeError("incomplete_product_html")
             if cache is not None and text:
                 cache.put(
                     cache_url,
@@ -225,7 +303,8 @@ def fetch_text_cached(
             return text, source
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
-            if "429" in str(exc):
+            msg = str(exc).lower()
+            if "429" in msg or "challenge" in msg:
                 time.sleep(min(60.0, delay_sec * (2 ** (attempt - 1))))
                 continue
             if attempt < max_retries:
@@ -249,6 +328,15 @@ def parse_prices_from_html(html: str, cfg: dict[str, Any]) -> dict[str, str]:
         "notes": "",
     }
 
+    if is_challenge_or_blocked_html(html):
+        out["notes"] = "challenge_page"
+        return out
+    if re.search(r"<title>\s*404\b", html or "", re.I) or re.search(
+        r"<title>[^<]*not found", html or "", re.I
+    ):
+        out["notes"] = "product_page_404"
+        return out
+
     # Prefer scoped product price block when configured
     scope_sel = str(html_cfg.get("scope_selector") or "").strip()
     scope_html = html
@@ -260,17 +348,34 @@ def parse_prices_from_html(html: str, cfg: dict[str, Any]) -> dict[str, str]:
             re.I,
         )
         if m:
-            scope_html = html[m.start() : m.start() + 8000]
+            scope_html = html[m.start() : m.start() + 12000]
+
+    # Prefer detail dual-price block when present (avoid catalog recommendation cards).
+    detail = re.search(
+        r'(<span[^>]*class=["\'][^"\']*\bdualPrice\b[^"\']*\bdp_detail\b[^"\']*["\'][^>]*>.*?</span>\s*</span>\s*</span>)',
+        scope_html,
+        re.I | re.S,
+    )
+    detail_html = detail.group(1) if detail else scope_html
 
     incl_sel = str(html_cfg.get("price_incl_selector") or ".firstPriceValue")
     excl_sel = str(html_cfg.get("price_excl_selector") or ".secondPriceValue")
-    out["price_incl"] = _money(_select_text(scope_html, incl_sel))
-    out["price_excl"] = _money(_select_text(scope_html, excl_sel))
+    # Support "a b" descendant: use last class token for regex extract within detail/scope
+    out["price_incl"] = _money(_select_text(detail_html, incl_sel.split()[-1]))
+    out["price_excl"] = _money(_select_text(detail_html, excl_sel.split()[-1]))
+    if not out["price_excl"]:
+        out["price_excl"] = _money(_select_text(scope_html, excl_sel.split()[-1]))
+    if not out["price_incl"]:
+        out["price_incl"] = _money(_select_text(scope_html, incl_sel.split()[-1]))
 
     if not out["price_incl"] and regex_cfg.get("price_incl"):
-        out["price_incl"] = _money(_regex_first(scope_html, str(regex_cfg["price_incl"])))
+        out["price_incl"] = _money(_regex_first(detail_html or scope_html, str(regex_cfg["price_incl"])))
+        if not out["price_incl"]:
+            out["price_incl"] = _money(_regex_first(scope_html, str(regex_cfg["price_incl"])))
     if not out["price_excl"] and regex_cfg.get("price_excl"):
-        out["price_excl"] = _money(_regex_first(scope_html, str(regex_cfg["price_excl"])))
+        out["price_excl"] = _money(_regex_first(detail_html or scope_html, str(regex_cfg["price_excl"])))
+        if not out["price_excl"]:
+            out["price_excl"] = _money(_regex_first(scope_html, str(regex_cfg["price_excl"])))
 
     # Cents attributes (Shopify dual-price apps often expose incl only)
     if not out["price_incl"] and cents_cfg.get("price_incl"):
@@ -350,9 +455,13 @@ def extract_sku_source_prices(
     cache_dir: Path,
     delay_sec: float = 1.25,
     resume_path: Path | None = None,
+    retry_missing_excl: bool = False,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """
     Returns (rows, coverage_issues).
+
+    retry_missing_excl: re-fetch rows that already exist but lack Price excl VAT
+    (also skips challenge-page cache entries).
     """
     cfg = rules.get("price_sources") or {}
     if not cfg or not cfg.get("enabled", True):
@@ -364,6 +473,11 @@ def extract_sku_source_prices(
     # http = static HTML only; playwright = render dual-price JS (opt-in via rules)
     render = str(cfg.get("render") or "http").strip().lower() or "http"
     wait_ms = int(cfg.get("render_wait_ms") or 2500)
+    ready_selector = str(
+        cfg.get("ready_selector")
+        or ".dualPrice.dp_detail .secondPriceValue, .secondPriceValue"
+    ).strip()
+    require_product_html = bool(cfg.get("require_product_html", render != "http"))
 
     done: set[str] = set()
     rows_by_key: dict[str, dict[str, str]] = {}
@@ -373,13 +487,24 @@ def extract_sku_source_prices(
                 for row in csv.DictReader(f):
                     key = f"{row.get('Handle')}|{row.get('Variant SKU')}"
                     rows_by_key[key] = row
+                    has_excl = bool(str(row.get("Price excl VAT") or "").strip())
+                    if retry_missing_excl and not has_excl:
+                        continue  # force re-fetch
                     done.add(key)
-            log.info("Resumed %s price rows from %s", len(done), resume_path)
+            log.info(
+                "Resumed %s price rows from %s (retry_missing_excl=%s, pending=%s)",
+                len(rows_by_key),
+                resume_path,
+                retry_missing_excl,
+                len(rows_by_key) - len(done),
+            )
         except Exception as exc:  # noqa: BLE001
             log.warning("Resume load failed: %s", exc)
 
     coverage: list[dict[str, str]] = []
+    excl_fail_reasons: dict[str, str] = {}
     total_variants = 0
+    attempted = 0
 
     for product in products:
         if not isinstance(product, dict):
@@ -395,6 +520,43 @@ def extract_sku_source_prices(
                     "reason": "missing_source_url",
                 }
             )
+            continue
+
+        # Fast path: when resuming, skip products whose resume keys are already done
+        # (avoids product.js + delay for every complete product).
+        raw_skus = [
+            str(v.get("sku") or "").strip()
+            for v in (product.get("variants") or [])
+            if isinstance(v, dict)
+        ]
+        if not raw_skus:
+            raw_skus = [""]
+        pending_for_product = [
+            sku for sku in raw_skus if f"{handle}|{sku}" not in done
+        ]
+        # Also catch resume rows for this handle that lack excl (SKU may differ from raw)
+        if not pending_for_product and rows_by_key:
+            pending_for_product = [
+                str(row.get("Variant SKU") or "")
+                for key, row in rows_by_key.items()
+                if key.startswith(f"{handle}|") and key not in done
+            ]
+        if rows_by_key and not pending_for_product:
+            for sku in raw_skus:
+                total_variants += 1
+                key = f"{handle}|{sku}"
+                existing = rows_by_key.get(key) or {}
+                if (
+                    (existing.get("Compare-at incl VAT") or "").strip()
+                    and not (existing.get("Compare-at excl VAT") or "").strip()
+                ):
+                    coverage.append(
+                        {
+                            "Handle": handle,
+                            "Variant SKU": sku,
+                            "reason": "compare_excl_not_exposed_on_page",
+                        }
+                    )
             continue
 
         variants: list[dict[str, Any]] = []
@@ -431,8 +593,22 @@ def extract_sku_source_prices(
             sku = str(variant.get("sku") or "").strip()
             key = f"{handle}|{sku}"
             if key in done:
+                # Keep prior coverage for already-complete rows with compare gaps
+                existing = rows_by_key.get(key) or {}
+                if (
+                    (existing.get("Compare-at incl VAT") or "").strip()
+                    and not (existing.get("Compare-at excl VAT") or "").strip()
+                ):
+                    coverage.append(
+                        {
+                            "Handle": handle,
+                            "Variant SKU": sku,
+                            "reason": "compare_excl_not_exposed_on_page",
+                        }
+                    )
                 continue
 
+            attempted += 1
             vid = variant.get("id")
             page_url = (
                 with_variant_param(source_url, vid, variant_param)
@@ -446,16 +622,22 @@ def extract_sku_source_prices(
                 delay_sec=delay_sec,
                 render=render,
                 wait_ms=wait_ms,
+                ready_selector=ready_selector,
+                force_refresh=bool(retry_missing_excl),
+                require_product_html=require_product_html,
             )
             time.sleep(delay_sec)
 
-            parsed = parse_prices_from_html(html, cfg) if html else {
-                "price_incl": "",
-                "price_excl": "",
-                "compare_incl": "",
-                "compare_excl": "",
-                "notes": f"fetch_failed:{src}",
-            }
+            if not html:
+                parsed = {
+                    "price_incl": "",
+                    "price_excl": "",
+                    "compare_incl": "",
+                    "compare_excl": "",
+                    "notes": f"fetch_failed:{src}",
+                }
+            else:
+                parsed = parse_prices_from_html(html, cfg)
 
             # Prefer page values; fall back to product.js incl / compare incl only
             price_incl = parsed["price_incl"] or str(variant.get("price") or "")
@@ -477,15 +659,26 @@ def extract_sku_source_prices(
             done.add(key)
 
             if not price_excl:
+                reason = parsed.get("notes") or "excl_vat_not_found_programmatically"
+                if "challenge" in reason:
+                    reason = "challenge_page_cached_or_blocked"
+                elif reason == "product_page_404":
+                    reason = "product_page_404"
+                elif "fetch_failed" in reason:
+                    reason = reason
+                elif not html:
+                    reason = f"fetch_failed:{src}"
+                else:
+                    reason = "excl_vat_not_found_in_html"
+                excl_fail_reasons[key] = reason
                 coverage.append(
                     {
                         "Handle": handle,
                         "Variant SKU": sku,
-                        "reason": parsed.get("notes")
-                        or "excl_vat_not_found_programmatically",
+                        "reason": reason,
                     }
                 )
-            elif "compare_excl" in (parsed.get("notes") or "") and compare_incl:
+            elif compare_incl and not compare_excl:
                 coverage.append(
                     {
                         "Handle": handle,
@@ -495,8 +688,31 @@ def extract_sku_source_prices(
                 )
 
             # Periodic resume flush
-            if resume_path and len(done) % 25 == 0:
+            if resume_path and attempted % 10 == 0:
                 _write_prices_csv(resume_path, list(rows_by_key.values()))
+
+    # Rebuild coverage for all rows lacking excl (including untouched resume rows)
+    if retry_missing_excl:
+        coverage = []
+        for key, row in rows_by_key.items():
+            if not (row.get("Price excl VAT") or "").strip():
+                coverage.append(
+                    {
+                        "Handle": row.get("Handle") or "",
+                        "Variant SKU": row.get("Variant SKU") or "",
+                        "reason": excl_fail_reasons.get(key, "excl_vat_not_found_in_html"),
+                    }
+                )
+            elif (row.get("Compare-at incl VAT") or "").strip() and not (
+                row.get("Compare-at excl VAT") or ""
+            ).strip():
+                coverage.append(
+                    {
+                        "Handle": row.get("Handle") or "",
+                        "Variant SKU": row.get("Variant SKU") or "",
+                        "reason": "compare_excl_not_exposed_on_page",
+                    }
+                )
 
     rows = list(rows_by_key.values())
     if resume_path:
@@ -504,9 +720,10 @@ def extract_sku_source_prices(
     if render in {"playwright", "browser", "js"}:
         close_playwright_session()
     log.info(
-        "Price extract: %s variant rows (%s coverage issues) of ~%s attempted",
+        "Price extract: %s variant rows (%s coverage issues); attempted=%s of ~%s",
         len(rows),
         len(coverage),
+        attempted,
         total_variants,
     )
     return rows, coverage

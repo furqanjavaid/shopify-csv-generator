@@ -32,6 +32,14 @@ def main(argv: list[str] | None = None) -> int:
         default=0,
         help="Optional cap for testing (0 = all)",
     )
+    parser.add_argument(
+        "--retry-missing-excl",
+        action="store_true",
+        help=(
+            "Re-fetch rows that already exist but lack Price excl VAT "
+            "(ignores challenge-page cache entries)"
+        ),
+    )
     args = parser.parse_args(argv)
     configure_stdio_utf8()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -75,7 +83,10 @@ def main(argv: list[str] | None = None) -> int:
         logger=logging.getLogger("extract_ex_vat"),
     )
 
-    print(f"Extracting prices for {len(products)} product(s)…")
+    print(
+        f"Extracting prices for {len(products)} product(s)…"
+        f"{' (retry-missing-excl)' if args.retry_missing_excl else ''}"
+    )
     rows, issues = extract_sku_source_prices(
         products,
         rules,
@@ -83,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         cache_dir=cache_dir,
         delay_sec=float(args.delay),
         resume_path=out_csv,
+        retry_missing_excl=bool(args.retry_missing_excl),
     )
     _write_prices_csv(out_csv, rows)
     write_coverage_report(coverage_csv, issues)

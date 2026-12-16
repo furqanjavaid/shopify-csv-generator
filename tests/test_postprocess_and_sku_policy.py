@@ -99,6 +99,43 @@ def test_exact_repeat_variant_removal():
     assert len(out[0]["variants"]) == 2
 
 
+def test_challenge_html_detection():
+    from sentivo_extractor.core.price_sources import (
+        html_looks_like_product_price_page,
+        is_challenge_or_blocked_html,
+        parse_prices_from_html,
+    )
+
+    challenge = "<html><head><title>Just a moment...</title></head><body></body></html>"
+    assert is_challenge_or_blocked_html(challenge)
+    assert not html_looks_like_product_price_page(challenge)
+    parsed = parse_prices_from_html(challenge, {"html": {}, "regex": {}})
+    assert parsed["notes"] == "challenge_page"
+    good = (
+        '<div class="#product-price"><span class="dualPrice dp_detail">'
+        '<span class="firstPriceValue">£12.00</span>'
+        '<span class="secondPriceValue">£10.00</span></span></div>'
+    )
+    assert html_looks_like_product_price_page(good)
+    got = parse_prices_from_html(
+        good,
+        {
+            "html": {
+                "scope_selector": "#product-price",
+                "price_incl_selector": ".firstPriceValue",
+                "price_excl_selector": ".secondPriceValue",
+            },
+            "regex": {},
+        },
+    )
+    assert got["price_incl"] == "12.00"
+    assert got["price_excl"] == "10.00"
+    not_found = "<html><head><title>404 Not Found – Door Spares</title></head></html>"
+    assert parse_prices_from_html(not_found, {"html": {}, "regex": {}})[
+        "notes"
+    ] == "product_page_404"
+
+
 def test_keep_report_never_drops_or_changes_sku():
     products = [
         {
